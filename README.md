@@ -35,9 +35,20 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 
 ---
 
-## Observed Calibration Baseline
+## Observed Calibration & Measured Savings
 
 Before adding micro-batching, 30 calibration units (`26 extract`, `4 review`) on **Gemini 4 Neon (Medium)** achieved **`0.77` `trust`** (vs. fleet median `0.50`, p75 `0.63`) with ~11% points removed (vs. fleet 39.2%).
+
+Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) comparing the initial 1-unit-per-agent workflow (`batch_size=1`, 26 workflow units) against micro-batching + inlined rubric + combined shell calls (`batch_size=3`, 15 workflow units, 15/15 submitted with 0 errors):
+
+| Metric (per submitted unit) | Baseline (`batch_size=1`, 26 units) | Optimized (`batch_size=3`, 15 units) | Delta |
+|---|---:|---:|---:|
+| **LLM turns / unit** | 8.19 | 5.67 | **-30.8%** |
+| **Uncached input tokens / unit** | 32,367 | 19,888 | **-38.6%** |
+| **Cache read tokens / unit** | 186,775 | 131,061 | **-29.8%** |
+| **Output + thinking tokens / unit** | 7,328 | 4,008 | **-45.3%** |
+| **Cost-Weighted Token Units (`WTU`) / unit** | 78,347 | 46,481 | **-40.7%** |
+| **Est. API-equivalent cost / unit** | $0.2351 | $0.1394 | **-40.7%** |
 
 Recommended defaults:
 - **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
