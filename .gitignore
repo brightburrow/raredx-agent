@@ -1,0 +1,25 @@
+# Upstream repo & contributor key (NEVER commit rare-diseases/ or .pnp/)
+rare-diseases/
+.pnp/
+
+# Local user config, private run logs, and archived unit data
+state/config.json
+state/run_log.jsonl
+state/eval_archive/
+state/*.json
+!state/config.example.json
+
+# Benchmark snapshots & temporary outputs
+benchmarks/
+*.report.json
+*.tmp
+*.log
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+.DS_Store

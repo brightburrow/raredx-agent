@@ -1,0 +1,19 @@
+{
+  "owner_approved": false,
+  "approved_at": "",
+  "max_units_per_run": 15,
+  "batch_size": 3,
+  "archive_for_eval": false,
+  "default_kinds": ["extract", "review"],
+  "default_level": "",
+  "pnp_model": "gemini-4-neon-medium",
+  "pnp_link": "off",
+  "min_request_interval_s": 3.5,
+  "cli_routing": {
+    "extract": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
+    "review": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
+    "verify": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
+    "read": {"model": "gemini-4-neon", "effort": "high", "pnp_model": "gemini-4-neon-high"},
+    "link": {"model": "gemini-4-neon", "effort": "low", "pnp_model": "gemini-4-neon-low"}
+  }
+}
