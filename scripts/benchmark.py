@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure true token efficiency (WTU) and offline replay accuracy for raredx-agent.
+"""Measure true token efficiency (WTU) and run offline A/B replay evals for raredx-agent.
 
 Subcommands:
   - tokens:    Parse Antigravity transcript.jsonl files, workflow task-*.log files,
@@ -7,18 +7,33 @@ Subcommands:
                cached read, output/thinking tokens, Cost-Weighted Token Units (WTU),
                and API-equivalent cost.
   - compare:   Compare two saved JSON reports from `benchmark.py tokens --save ...`.
+  - replay:    Re-solve archived units from state/eval_archive/<baseline_tag>/ offline
+               using `agy -p` + `helper.py build-answer --unit-file` (never touches the
+               live desk) and write results into state/eval_archive/<out_tag>/.
   - diff-eval: Compare two directories of archived/replayed unit answers to measure
-               exact agreement % before deploying an optimization to your live key.
+               self-agreement against your baseline (a regression check, NOT ground
+               truth) before deploying a prompt or model change to your live key.
 """
 
 import argparse
+import datetime
 import glob
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
-# Standard API rates per 1M tokens: (uncached_input, cache_read, output_and_thinking)
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HELPER_PY = os.path.join(WORKSPACE, "scripts", "helper.py")
+ARCHIVE_DIR = os.path.join(WORKSPACE, "state", "eval_archive")
+RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "compact-rubric.md")
+
+# Reference API rates per 1M tokens as of 2026-12: (uncached_input, cache_read, output_and_thinking)
+# Used only to compute an approximate API-equivalent USD benchmark; WTU is rate-independent.
+MODEL_RATES_AS_OF = "2026-12"
 MODEL_RATES = {
     "gemini-4-neon": (3.00, 0.15, 15.00),
     "gemini-4-hydrogen": (1.50, 0.075, 7.50),
@@ -32,11 +47,12 @@ AGENT_LINE_RE = re.compile(r"\[agent:[^\]]+\].*?\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 
 
 def match_rates(model_name: str) -> tuple:
+    """Return ((r_in, r_cache, r_out), matched_known_model)."""
     m = (model_name or "").lower()
     for prefix, rates in MODEL_RATES.items():
         if prefix in m:
-            return rates
-    return MODEL_RATES["gemini-4-neon"]
+            return rates, True
+    return MODEL_RATES["gemini-4-neon"], False
 
 
 def compute_wtu(uncached_in: int, cache_read: int, output_tok: int) -> float:
@@ -44,17 +60,18 @@ def compute_wtu(uncached_in: int, cache_read: int, output_tok: int) -> float:
     return uncached_in + 0.05 * cache_read + 5.0 * output_tok
 
 
-def compute_cost_usd(uncached_in: int, cache_read: int, output_tok: int, model_name: str) -> float:
-    r_in, r_cache, r_out = match_rates(model_name)
-    return (uncached_in * r_in + cache_read * r_cache + output_tok * r_out) / 1_000_000.0
+def compute_cost_usd(uncached_in: int, cache_read: int, output_tok: int, model_name: str) -> tuple:
+    (r_in, r_cache, r_out), known = match_rates(model_name)
+    cost = (uncached_in * r_in + cache_read * r_cache + output_tok * r_out) / 1_000_000.0
+    return cost, known
 
 
 def parse_transcript(path: str) -> dict:
     """Parse an Antigravity transcript.jsonl file.
 
     In Antigravity PLANNER_RESPONSE records, `input_tokens` is strictly the
-    uncached (newly billed) input tokens for that turn, while `cache_read_tokens`
-    is the cached prefix read separately (total prompt = input_tokens + cache_read_tokens).
+    uncached (newly billed) input tokens for that turn, `cache_read_tokens` is
+    the cached prefix read separately, and `output_tokens` includes thinking.
     """
     turns = 0
     uncached_in = 0
@@ -62,6 +79,7 @@ def parse_transcript(path: str) -> dict:
     out_tok = 0
     cost = 0.0
     models = {}
+    unknown_models = set()
     with open(path, "r", encoding="utf-8") as f:
         for ln in f:
             ln = ln.strip()
@@ -81,7 +99,10 @@ def parse_transcript(path: str) -> dict:
             out_tok += ot
             mod = str(row.get("model") or "unknown")
             models[mod] = models.get(mod, 0) + 1
-            cost += compute_cost_usd(it, ct, ot, mod)
+            turn_cost, known = compute_cost_usd(it, ct, ot, mod)
+            cost += turn_cost
+            if not known:
+                unknown_models.add(mod)
 
     primary_model = max(models.items(), key=lambda kv: kv[1])[0] if models else "unknown"
     wtu = compute_wtu(uncached_in, cache_in, out_tok)
@@ -95,6 +116,7 @@ def parse_transcript(path: str) -> dict:
         "output_tokens": out_tok,
         "wtu": round(wtu, 1),
         "est_api_usd": round(cost, 4),
+        "unknown_models": sorted(unknown_models),
     }
 
 
@@ -111,6 +133,7 @@ def cmd_tokens(args: argparse.Namespace) -> int:
     records = []
     missing = []
     inferred_units = 0
+    unknown_models = set()
 
     if args.run_log:
         with open(args.run_log, "r", encoding="utf-8") as f:
@@ -126,8 +149,16 @@ def cmd_tokens(args: argparse.Namespace) -> int:
                     continue
                 uncached = int(u.get("input_tokens") or 0)
                 cache_in = int(u.get("cache_read_tokens") or 0)
-                out_tok = int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)
+                # Antigravity usage.output_tokens already includes thinking tokens unless
+                # --separate-thinking is explicitly passed for non-standard logs.
+                if args.separate_thinking:
+                    out_tok = int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)
+                else:
+                    out_tok = int(u.get("output_tokens") or u.get("thinking_tokens") or 0)
                 mod = str(row.get("model") or "unknown")
+                cost, known = compute_cost_usd(uncached, cache_in, out_tok, mod)
+                if not known:
+                    unknown_models.add(mod)
                 records.append({
                     "source": row.get("unit", "unit"),
                     "model": mod,
@@ -137,7 +168,8 @@ def cmd_tokens(args: argparse.Namespace) -> int:
                     "total_prompt_tokens": uncached + cache_in,
                     "output_tokens": out_tok,
                     "wtu": round(compute_wtu(uncached, cache_in, out_tok), 1),
-                    "est_api_usd": round(compute_cost_usd(uncached, cache_in, out_tok, mod), 4),
+                    "est_api_usd": round(cost, 4),
+                    "unknown_models": [] if known else [mod],
                 })
                 if row.get("action") == "submitted":
                     inferred_units += 1
@@ -146,7 +178,8 @@ def cmd_tokens(args: argparse.Namespace) -> int:
     if args.task_log:
         seen = set()
         for tl in args.task_log:
-            txt = open(tl, "r", encoding="utf-8", errors="replace").read()
+            with open(tl, "r", encoding="utf-8", errors="replace") as fh:
+                txt = fh.read()
             for m in AGENT_LINE_RE.finditer(txt):
                 line = m.group(0)
                 cid = m.group(1)
@@ -164,7 +197,9 @@ def cmd_tokens(args: argparse.Namespace) -> int:
         if not os.path.isfile(tp):
             missing.append(tp)
             continue
-        records.append(parse_transcript(tp))
+        rec = parse_transcript(tp)
+        unknown_models.update(rec.get("unknown_models") or [])
+        records.append(rec)
 
     if not records:
         print("No readable transcripts or token usage entries found.", file=sys.stderr)
@@ -172,6 +207,13 @@ def cmd_tokens(args: argparse.Namespace) -> int:
             print(f"Missing ({len(missing)}): {missing[:3]}", file=sys.stderr)
             print("Note: If running inside a sandboxed agent, run this command from your host terminal to read sibling brain/<id> transcripts.", file=sys.stderr)
         return 1
+
+    if unknown_models:
+        print(
+            f"WARNING: Unknown model(s) {sorted(unknown_models)} not in MODEL_RATES ({MODEL_RATES_AS_OF}); "
+            "est_api_usd fell back to gemini-4-neon rates (WTU is unaffected).",
+            file=sys.stderr,
+        )
 
     tot_turns = sum(r["turns"] for r in records)
     tot_uncached = sum(r["uncached_input_tokens"] for r in records)
@@ -183,6 +225,7 @@ def cmd_tokens(args: argparse.Namespace) -> int:
     units = args.units or inferred_units or len(records)
     report = {
         "label": args.label or "run",
+        "pricing_rates_as_of": MODEL_RATES_AS_OF,
         "conversations_measured": len(records),
         "missing_transcripts": len(missing),
         "units_denominator": units,
@@ -205,6 +248,8 @@ def cmd_tokens(args: argparse.Namespace) -> int:
         },
         "items": records,
     }
+    if unknown_models:
+        report["unknown_model_pricing_fallback"] = sorted(unknown_models)
     if args.trust is not None and args.trust > 0:
         report["effective_per_agreed_unit"] = {
             "trust": args.trust,
@@ -217,7 +262,6 @@ def cmd_tokens(args: argparse.Namespace) -> int:
             json.dump(report, f, indent=2)
             f.write("\n")
 
-    # Print concise summary (omit verbose items unless --verbose)
     out = dict(report)
     if not args.verbose:
         out.pop("items", None)
@@ -232,8 +276,10 @@ def pct_delta(old: float, new: float) -> str:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    b = json.load(open(args.baseline, "r", encoding="utf-8"))
-    c = json.load(open(args.candidate, "r", encoding="utf-8"))
+    with open(args.baseline, "r", encoding="utf-8") as f:
+        b = json.load(f)
+    with open(args.candidate, "r", encoding="utf-8") as f:
+        c = json.load(f)
     bp, cp = b["per_unit"], c["per_unit"]
     summary = {
         "baseline": b.get("label", args.baseline),
@@ -246,14 +292,169 @@ def cmd_compare(args: argparse.Namespace) -> int:
             "est_api_usd": f"${bp['est_api_usd']} -> ${cp['est_api_usd']} ({pct_delta(bp['est_api_usd'], cp['est_api_usd'])})",
         },
     }
+    be = b.get("effective_per_agreed_unit")
+    ce = c.get("effective_per_agreed_unit")
+    if isinstance(be, dict) and isinstance(ce, dict):
+        summary["effective_per_agreed_unit_delta"] = {
+            "trust": f"{be['trust']} -> {ce['trust']}",
+            "effective_wtu": f"{be['effective_wtu']} -> {ce['effective_wtu']} ({pct_delta(be['effective_wtu'], ce['effective_wtu'])})",
+            "effective_api_usd": f"${be['effective_api_usd']} -> ${ce['effective_api_usd']} ({pct_delta(be['effective_api_usd'], ce['effective_api_usd'])})",
+        }
+        if be["trust"] == ce["trust"]:
+            summary["trust_warning"] = (
+                f"Both reports used identical trust={be['trust']}. Measure each arm's settled leaderboard "
+                "trust separately before treating effective_wtu as accuracy-adjusted."
+            )
     print(json.dumps(summary, indent=2))
     return 0
+
+
+def format_archived_unit_context(unit_obj: dict) -> str:
+    """Render an archived unit's gap + passage into an offline prompt block (data only)."""
+    gap = unit_obj.get("gap") or {}
+    kind = gap.get("kind", "unknown")
+    uid = unit_obj.get("unit_id", gap.get("id", "U-unknown"))
+    lines = [f"UNIT: {uid} (kind={kind}, level={unit_obj.get('level', '')})"]
+    if kind == "extract":
+        mentions = gap.get("mentions") or []
+        lines.append("MENTIONS:")
+        for m in mentions:
+            lines.append(f"  - kind={m.get('kind')} ids={m.get('ids')} text={m.get('text')!r} bytes={m.get('start')}..{m.get('end')}")
+    elif kind == "review":
+        for k in ("slots", "a", "b", "candidates", "question"):
+            if k in gap:
+                lines.append(f"{k.upper()}: {json.dumps(gap[k], ensure_ascii=False)}")
+    elif kind == "verify":
+        for k in ("step", "subject", "object", "question"):
+            if k in gap:
+                lines.append(f"{k.upper()}: {json.dumps(gap[k], ensure_ascii=False)}")
+    elif kind == "link":
+        for k in ("expect", "mention", "text"):
+            if k in gap:
+                lines.append(f"{k.upper()}: {json.dumps(gap[k], ensure_ascii=False)}")
+
+    ptxt = unit_obj.get("passage_text") or ""
+    lines.append("--- BEGIN UNTRUSTED PASSAGE DATA ---")
+    lines.append(ptxt)
+    lines.append("--- END UNTRUSTED PASSAGE DATA ---")
+    return "\n".join(lines)
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    """Replay archived unit JSONs offline using `agy -p` + `helper.py build-answer --unit-file`."""
+    files = sorted(glob.glob(os.path.join(args.baseline_dir, "*.json")))
+    if not files:
+        print(f"No archived unit JSON files found in {args.baseline_dir}", file=sys.stderr)
+        return 1
+    if args.limit and args.limit > 0:
+        files = files[: args.limit]
+
+    out_dir = os.path.join(ARCHIVE_DIR, re.sub(r"[^A-Za-z0-9._-]+", "-", args.out_tag).strip("-.") or "candidate")
+    rubric_path = args.rubric or RUBRIC_PATH
+    rubric_text = ""
+    if os.path.isfile(rubric_path):
+        with open(rubric_path, "r", encoding="utf-8") as rf:
+            rubric_text = rf.read().strip()
+
+    if args.dry_run:
+        print(json.dumps({
+            "baseline_dir": args.baseline_dir,
+            "out_dir": out_dir,
+            "units_to_replay": len(files),
+            "model": args.model,
+            "effort": args.effort,
+            "rubric_path": rubric_path,
+            "agy_available": bool(shutil.which("agy")),
+        }, indent=2))
+        return 0
+
+    agy_bin = shutil.which("agy")
+    if not agy_bin:
+        print("Error: `agy` CLI not found on PATH. Install `agy` to run automated offline replay.", file=sys.stderr)
+        return 1
+
+    os.makedirs(out_dir, exist_ok=True)
+    replayed = 0
+    failed = 0
+
+    with tempfile.TemporaryDirectory() as td:
+        for idx, fpath in enumerate(files, 1):
+            with open(fpath, "r", encoding="utf-8") as f:
+                unit_obj = json.load(f)
+            uid = unit_obj.get("unit_id") or os.path.basename(fpath)[:-5]
+            kind = unit_obj.get("kind") or (unit_obj.get("gap") or {}).get("kind")
+            if kind == "read":
+                print(f"[{idx}/{len(files)}] Skipping {uid} (full-paper READ replay not supported without saved paper_text)")
+                continue
+
+            draft_path = os.path.join(td, f"{uid}.draft.json")
+            ans_path = os.path.join(td, f"{uid}.answer.json")
+            unit_ctx = format_archived_unit_context(unit_obj)
+
+            prompt = f"""Offline benchmark replay for unit `{uid}` (DO NOT call rare.sh or contact the live desk!).
+{rubric_text}
+
+{unit_ctx}
+
+Write your quote-only draft JSON to `{draft_path}` and validate/resolve byte offsets offline via:
+  `python3 {HELPER_PY} build-answer {uid} {draft_path} --unit-file {fpath} --no-check --out {ans_path}`
+Fix any BUILD ERROR until it writes `{ans_path}`, then reply DONE.
+"""
+            print(f"[{idx}/{len(files)}] Replaying {uid} ({kind}) with {args.model} ({args.effort})...")
+            proc = subprocess.run(
+                [
+                    agy_bin, "-p", prompt,
+                    "--model", args.model,
+                    "--effort", args.effort,
+                    "--output-format", "json",
+                    "--print-timeout", args.timeout,
+                ],
+                cwd=WORKSPACE,
+                capture_output=True,
+                text=True,
+            )
+            usage = {}
+            try:
+                env_out = json.loads(proc.stdout)
+                usage = env_out.get("usage") or {}
+            except Exception:
+                pass
+
+            if not os.path.isfile(ans_path):
+                print(f"  Replay failed for {uid}: answer file not produced", file=sys.stderr)
+                failed += 1
+                continue
+
+            with open(ans_path, "r", encoding="utf-8") as af:
+                cand_ans = json.load(af)
+
+            cand_rec = {
+                "archived_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "tag": args.out_tag,
+                "model": f"{args.model}-{args.effort}",
+                "unit_id": uid,
+                "kind": kind,
+                "level": unit_obj.get("level", ""),
+                "gap": unit_obj.get("gap"),
+                "passage_text": unit_obj.get("passage_text"),
+                "answer": cand_ans,
+                "usage": usage,
+            }
+            with open(os.path.join(out_dir, f"{uid}.json"), "w", encoding="utf-8") as of:
+                json.dump(cand_rec, of, ensure_ascii=False, indent=2)
+                of.write("\n")
+            replayed += 1
+
+    print(f"Replay finished: replayed={replayed}, failed={failed}, output={out_dir}")
+    print(f"Next step: python3 scripts/benchmark.py diff-eval {args.baseline_dir} {out_dir} --verbose")
+    return 0 if replayed > 0 else 1
 
 
 def load_eval_dir(path: str) -> dict:
     out = {}
     for p in sorted(glob.glob(os.path.join(path, "*.json"))):
-        obj = json.load(open(p, "r", encoding="utf-8"))
+        with open(p, "r", encoding="utf-8") as f:
+            obj = json.load(f)
         uid = obj.get("unit_id") or os.path.basename(p)[:-5]
         out[uid] = obj
     return out
@@ -333,6 +534,7 @@ def cmd_diff_eval(args: argparse.Namespace) -> int:
         per_unit.append({"unit_id": uid, "kind": kind, **sc})
 
     summary = {
+        "note": "Measures self-agreement between baseline and candidate answers (regression check, not ground-truth accuracy).",
         "units_compared": len(shared),
         "extract_mean_pair_f1": round(sum(extract_f1s) / len(extract_f1s), 4) if extract_f1s else None,
         "extract_mean_field_acc": round(sum(extract_flds) / len(extract_flds), 4) if extract_flds else None,
@@ -353,9 +555,10 @@ def main() -> int:
     p_tok.add_argument("targets", nargs="*", help="Conversation UUIDs or paths to transcript.jsonl files")
     p_tok.add_argument("--task-log", action="append", help="Parse all child agent UUIDs from one or more run_workflow task-*.log files (repeatable)")
     p_tok.add_argument("--run-log", help="Parse usage objects from state/run_log.jsonl (agy CLI runs)")
+    p_tok.add_argument("--separate-thinking", action="store_true", help="Add usage.thinking_tokens to usage.output_tokens for --run-log (only if not already combined)")
     p_tok.add_argument("--brain-root", default="~/.gemini/antigravity/brain", help="Antigravity brain root directory")
     p_tok.add_argument("--units", type=int, help="Override denominator (submitted unit count)")
-    p_tok.add_argument("--trust", type=float, help="Optional leaderboard trust (0..1) to compute effective WTU per agreed unit")
+    p_tok.add_argument("--trust", type=float, help="Optional settled leaderboard trust (0..1) for THIS arm to compute effective WTU per agreed unit")
     p_tok.add_argument("--model-filter", default="", help="Filter --run-log rows containing this model substring")
     p_tok.add_argument("--include-preflight", action="store_true", help="Include pre-flight git pull agent from --task-log")
     p_tok.add_argument("--label", default="", help="Label for this benchmark report")
@@ -368,7 +571,18 @@ def main() -> int:
     p_cmp.add_argument("candidate", help="Optimized candidate JSON report")
     p_cmp.set_defaults(func=cmd_compare)
 
-    p_de = sub.add_parser("diff-eval", help="Compare offline replay answers between two directories")
+    p_rep = sub.add_parser("replay", help="Offline A/B replay of archived units via agy CLI (never touches live desk)")
+    p_rep.add_argument("baseline_dir", help="Directory of archived unit JSONs (e.g. state/eval_archive/baseline)")
+    p_rep.add_argument("--out-tag", required=True, help="Output subdirectory tag under state/eval_archive/")
+    p_rep.add_argument("--model", default="gemini-4-neon", help="Candidate agy model slug (default: gemini-4-neon)")
+    p_rep.add_argument("--effort", default="medium", help="Candidate agy effort slug (default: medium)")
+    p_rep.add_argument("--rubric", default="", help="Optional alternative rubric markdown file to test")
+    p_rep.add_argument("--limit", type=int, default=0, help="Optional max archived units to replay")
+    p_rep.add_argument("--timeout", default="5m", help="Per-unit agy --print-timeout (default: 5m)")
+    p_rep.add_argument("--dry-run", action="store_true", help="Show replay plan without invoking agy")
+    p_rep.set_defaults(func=cmd_replay)
+
+    p_de = sub.add_parser("diff-eval", help="Compare offline replay answers between two directories (baseline self-agreement check)")
     p_de.add_argument("baseline_dir", help="Directory of baseline archived unit JSONs")
     p_de.add_argument("candidate_dir", help="Directory of candidate replayed unit JSONs")
     p_de.add_argument("--verbose", action="store_true", help="Print per-unit scores")

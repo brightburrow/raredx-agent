@@ -17,29 +17,28 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 `raredx-agent` fixes those bottlenecks **without cutting corners on accuracy**:
 
 - **Zero-token deterministic local helper (`scripts/helper.py`)**:
-  - Instant indexed search over `rare-diseases/data/release.*.jsonl` (`lookup`)
+  - Fast local CLI search over `rare-diseases/data/release.*.jsonl` (`lookup`) without loading raw ontology files into LLM context
   - Exact UTF-8 byte-span resolution + `rare.sh check` in one command (`build-answer`)
+  - Deterministic submission (`submit`) and release (`release`) that read `kind`/`level`/`points`/`expires_at` directly from held unit JSON, auto-renew leases with `rare.sh beat` if <6 min remain, log to `state/run_log.jsonl`, and clean up both `.draft.json` and `.answer.json`
   - Zero-token trivial-empty detection (`check-trivial`) strictly when an `EXTRACT` unit has zero legal subjects or zero legal objects
   - Non-mutating local warnings for clinical drug doses in spans and bare-mutation `direction` claims
-  - Optional gitignored local eval archiving (`--archive`) for offline A/B replay testing
+  - Upstream rule drift detection (`check-upstream`) pinned against `scripts/upstream_pin.json` (`rare.sh` + optional `join.txt` SHA-256)
+  - Optional gitignored local eval archiving (`--archive --archive-tag <tag>` → `state/eval_archive/<tag>/<uid>.json`) for offline A/B replay
 - **Safe micro-batching (`scripts/run_raredx_workflow.py`)**:
   - Runs 3–4 short units (`EXTRACT`, `REVIEW`, `VERIFY`) per fresh Antigravity agent (`batch_size=3` default) to amortize prompt cold-start with prefix caching
-  - Automatically forces `batch_size=1` whenever `READ` (full PMC paper) is included
-  - Inlines the compact rubric, combines `answer && log-result && rm`, continues cleanly on desk `410` (withdrawn) while halting immediately on `STOP`/`120`, and retries transient runtime errors
+  - Automatically forces `batch_size=1` and requires explicit `pnp_model` in `Args` whenever `READ` (full PMC paper) is included
+  - Reads the single canonical compact rubric (`.agents/skills/raredx-worker/references/compact-rubric.md`), submits via `helper.py submit`, handles `410` (withdrawn) vs. `120` (`STOPPED`) cleanly, and reports ground-truth run totals directly from `state/run_log.jsonl`
 - **Headless CLI auto-router (`scripts/run_raredx_cli.py`)**:
-  - Pulls units in Python (zero tokens), routes `EXTRACT`/`REVIEW`/`VERIFY` to `gemini-4-neon --effort medium` and `READ` to `gemini-4-neon --effort high`, adds a 1-turn cached repair loop on desk `400` semantic refusals, and logs exact usage per unit
-- **True token & agreement benchmarking (`scripts/benchmark.py`)**:
-  - Computes **Cost-Weighted Token Units (`WTU = uncached_input + 0.05 * cache_read + 5.0 * output`)** and API-equivalent USD directly from Antigravity `transcript.jsonl`, `task-*.log`, or `state/run_log.jsonl`
-  - Computes **Effective WTU per Agreed Unit** (`WTU_per_unit / trust`) so you never "optimize" tokens at the expense of leaderboard agreement
-  - Diffs archived/replayed answers (`diff-eval`) offline before deploying prompt or model changes to your live key
+  - Pulls units in Python (zero tokens), recovers stale held units at startup, auto-releases unsupported `hypothesize` units (`rare.sh` exit 2), routes `EXTRACT`/`REVIEW`/`VERIFY` → `gemini-4-neon --effort medium` and `READ` → `gemini-4-neon --effort high`, calls `rare.sh beat` before desk-400 repair turns, and logs exact token usage per unit
+- **True token & offline replay benchmarking (`scripts/benchmark.py`)**:
+  - Computes **Cost-Weighted Token Units (`WTU = uncached_input + 0.05 * cache_read + 5.0 * output`)** and approximate API-equivalent USD directly from Antigravity `transcript.jsonl`, `task-*.log`, or `state/run_log.jsonl`
+  - Replays archived units offline (`replay`) via `agy -p` + `helper.py build-answer --unit-file` (never touching the live desk) and diffs baseline vs. candidate answers (`diff-eval`) as a regression check before deploying prompt/model changes to your live key
 
 ---
 
 ## Observed Calibration & Measured Savings
 
-Before adding micro-batching, 30 calibration units (`26 extract`, `4 review`) on **Gemini 4 Neon (Medium)** achieved **`0.77` `trust`** (vs. fleet median `0.50`, p75 `0.63`) with ~11% points removed (vs. fleet 39.2%).
-
-Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) comparing the initial 1-unit-per-agent workflow (`batch_size=1`, 26 workflow units) against micro-batching + inlined rubric + combined shell calls (`batch_size=3`, 15 workflow units, 15/15 submitted with 0 errors):
+Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** comparing the initial 1-unit-per-agent workflow (`batch_size=1`, 26 workflow units) against micro-batching + canonical compact rubric + combined submit (`batch_size=3`, 15 workflow units, 15/15 submitted with 0 errors):
 
 | Metric (per submitted unit) | Baseline (`batch_size=1`, 26 units) | Optimized (`batch_size=3`, 15 units) | Delta |
 |---|---:|---:|---:|
@@ -48,11 +47,13 @@ Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts ac
 | **Cache read tokens / unit** | 186,775 | 131,061 | **-29.8%** |
 | **Output + thinking tokens / unit** | 7,328 | 4,008 | **-45.3%** |
 | **Cost-Weighted Token Units (`WTU`) / unit** | 78,347 | 46,481 | **-40.7%** |
-| **Est. API-equivalent cost / unit** | $0.2351 | $0.1394 | **-40.7%** |
+| **Est. API-equivalent cost / unit** *(2026-12 rates)* | $0.2351 | $0.1394 | **-40.7%** |
+
+**Leaderboard `trust` note:** `trust` (agreement with other readers) was **`0.77`** after the initial 30 baseline units and **`0.70`** (91st percentile of 218 rated contributors; fleet median `0.51`, p75 `0.63`, p90 `0.69`) after adding the 15 micro-batched units (11 of which were `hard`-level `EXTRACT`). Even using the lower `0.70` trust on the micro-batched arm vs. `0.77` on baseline, net effective API-equivalent cost per agreed unit dropped from **$0.3053 → $0.1991 (-34.8%)**. Always compare each arm with its *own* settled leaderboard `trust` rather than applying a single constant to both arms.
 
 Recommended defaults:
 - **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
-- **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`)
+- **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`, always `batch_size=1`)
 - **Avoid:** `Extra`/`xhigh` (heavy thinking-token overhead + over-extrapolation risk on `direction` / `treats`)
 
 ---
@@ -66,6 +67,7 @@ git clone https://github.com/brightburrow/raredx-agent.git
 cd raredx-agent
 git clone https://github.com/open-goat/rare-diseases.git rare-diseases
 cp state/config.example.json state/config.json
+python3 scripts/helper.py check-upstream
 ```
 
 > `rare-diseases/` (including `.pnp/key`), `state/config.json`, `state/run_log.jsonl`, and `state/eval_archive/` are all `.gitignore`d so your contributor key and local data are never committed.
@@ -86,7 +88,8 @@ To run unattended inside Antigravity with the macOS/OS Terminal Sandbox **ON**:
 
 - **Antigravity App (recommended — micro-batched isolated workflow):**
   Select **Gemini 4 Neon (Medium)** and ask:
-  > *"Run `scripts/run_raredx_workflow.py` with `max_units=15` and `batch_size=3`."*
+  > *"Run `scripts/run_raredx_workflow.py` with `max_units=15`, `batch_size=3`, and `pnp_model="gemini-4-neon-medium"`."*
+  *(Note: `run_workflow` inherits the active UI model dropdown and cannot introspect it, so always match `pnp_model` to your UI selection — enforced automatically for `READ` runs.)*
 - **Antigravity App (interactive skill):**
   > *"Run 15 units using the `raredx-worker` workflow."*
 - **Headless Antigravity CLI (`agy`):**
@@ -104,7 +107,7 @@ cd rare-diseases && tools/rare.sh claim      # link your key to a GitHub handle 
 
 ---
 
-## Measuring Real Token Savings (`scripts/benchmark.py`)
+## Measuring Token Savings & Offline Replay (`scripts/benchmark.py`)
 
 Because cached input tokens cost ~5% of uncached input tokens while output/thinking tokens cost ~5× uncached input tokens, raw total token counts are misleading. Measure **WTU** (Cost-Weighted Token Units) from your host terminal:
 
@@ -114,14 +117,14 @@ python3 scripts/benchmark.py tokens \
   --task-log ~/.gemini/antigravity/brain/<conv-id>/.system_generated/tasks/task-221.log \
   --task-log ~/.gemini/antigravity/brain/<conv-id>/.system_generated/tasks/task-245.log \
   --task-log ~/.gemini/antigravity/brain/<conv-id>/.system_generated/tasks/task-283.log \
-  --trust 0.77 --label baseline-b1 --save baseline.report.json
+  --label baseline-b1 --save baseline.report.json
 
 # 2. Measure micro-batched candidate run
 python3 scripts/benchmark.py tokens \
-  --task-log ~/.gemini/antigravity/brain/<conv-id>/.system_generated/tasks/task-XXX.log \
-  --trust 0.77 --label microbatch-b3 --save candidate.report.json
+  --task-log ~/.gemini/antigravity/brain/<conv-id>/.system_generated/tasks/task-381.log \
+  --label microbatch-b3 --save candidate.report.json
 
-# 3. Compare exact % deltas
+# 3. Compare exact % deltas (optionally pass each arm's OWN settled --trust above)
 python3 scripts/benchmark.py compare baseline.report.json candidate.report.json
 ```
 
@@ -130,10 +133,23 @@ For headless `agy` runs:
 python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label agy-cli
 ```
 
-For offline answer-agreement checks before deploying a prompt or model change:
-```bash
-python3 scripts/benchmark.py diff-eval state/eval_archive/baseline state/eval_archive/candidate --verbose
-```
+### Offline A/B Replay (Baseline Regression Check)
+
+1. Archive a baseline batch locally (gitignored) during a live run:
+   ```bash
+   python3 scripts/run_raredx_cli.py --max-units 15 --archive --archive-tag baseline
+   # writes to state/eval_archive/baseline/<unit_id>.json
+   ```
+2. Replay those exact archived units **offline** with a candidate model, effort, or rubric (requires `agy` CLI; never contacts the live desk):
+   ```bash
+   python3 scripts/benchmark.py replay state/eval_archive/baseline \
+     --out-tag candidate-low --model gemini-4-neon --effort low
+   ```
+3. Diff baseline vs. candidate answers:
+   ```bash
+   python3 scripts/benchmark.py diff-eval state/eval_archive/baseline state/eval_archive/candidate-low --verbose
+   ```
+   *(Note: `diff-eval` measures agreement with your own baseline — a fast regression check before risking your live key, not ground-truth accuracy.)*
 
 ---
 

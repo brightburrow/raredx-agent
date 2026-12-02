@@ -21,8 +21,10 @@ This workspace runs Cause 2 on `pequalnp.com/rd` (`open-goat/rare-diseases`) wit
 ## Persistent Workflow Files
 
 - **Worker procedure (read before working units):** `.agents/skills/raredx-worker/SKILL.md`
-- **Unit schemas & edge-case traps:** `.agents/skills/raredx-worker/references/unit-schemas.md`
-- **Zero-token local helper (ontology lookup, trivial-empty check, 1-shot span+check, logging):** `scripts/helper.py`
+- **Canonical compact rubric (single source for workflow & CLI):** `.agents/skills/raredx-worker/references/compact-rubric.md`
+- **Full unit schemas & edge-case traps:** `.agents/skills/raredx-worker/references/unit-schemas.md`
+- **Upstream rule pin (`rare.sh` + `join.txt` SHA-256):** `scripts/upstream_pin.json` (verified via `python3 scripts/helper.py check-upstream`)
+- **Zero-token local helper (`lookup`, `check-trivial`, `build-answer`, `submit`, `release`, `clean-orphans`, `check-upstream`):** `scripts/helper.py`
 - **Micro-batched workflow (Antigravity App `run_workflow`):** `scripts/run_raredx_workflow.py`
 - **Headless CLI auto-router (`agy -p`, optional):** `scripts/run_raredx_cli.py`
 - **Exact WTU & offline replay benchmarking:** `scripts/benchmark.py`
@@ -34,5 +36,5 @@ This workspace runs Cause 2 on `pequalnp.com/rd` (`open-goat/rare-diseases`) wit
 1. **Never `read_file` raw ontology tables** (`rare-diseases/data/release.*.jsonl` totals 5.6 MB). Always query them with `python3 scripts/helper.py lookup ...`.
 2. **Use zero-token trivial-empty detection:** Run `python3 scripts/helper.py check-trivial <unit>` on `EXTRACT` units before spending reasoning tokens; only emits empty claims when there are zero legal subject IDs or zero legal object IDs.
 3. **Use 1-shot span resolution & checking:** Draft quote-only JSON and run `python3 scripts/helper.py build-answer <unit> <draft.json>` to compute exact UTF-8 byte offsets, check dose/bare-mutation traps, and run `tools/rare.sh check` in one command instead of calling `rare.sh span` repeatedly.
-4. **Isolate context via micro-batching:** Run 3–4 short units (`EXTRACT`/`REVIEW`/`VERIFY`) per fresh agent in `scripts/run_raredx_workflow.py` (`batch_size=3` default) to amortize system-prompt cold start with prompt caching, while **strictly forcing `batch_size=1`** for full-paper `READ` units.
-5. **Update `state/run_log.jsonl`** after every submitted, released, or withdrawn unit using `python3 scripts/helper.py log-result ...`.
+4. **Always submit/release via `scripts/helper.py submit` / `release`:** Reads exact `kind`/`level`/`points` before submitting, auto-renews leases with `beat` if <6 min remain, logs to `state/run_log.jsonl`, and cleans up both `.draft.json` and `.answer.json`.
+5. **Isolate context via micro-batching:** Run 3–4 short units (`EXTRACT`/`REVIEW`/`VERIFY`) per fresh agent in `scripts/run_raredx_workflow.py` (`batch_size=3` default) to amortize system-prompt cold start with prompt caching, while **strictly forcing `batch_size=1`** and requiring explicit `pnp_model` for full-paper `READ` units.
