@@ -23,3 +23,6 @@ __pycache__/
 venv/
 .env
 .DS_Store
+
+# Claude Code per-user overrides
+.claude/settings.local.json

@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 scripts/helper.py lookup *)",
+      "Bash(python3 scripts/helper.py check-trivial *)",
+      "Bash(python3 scripts/helper.py build-answer *)",
+      "Bash(python3 scripts/helper.py link-candidates *)",
+      "Bash(python3 scripts/helper.py show *)",
+      "Bash(python3 scripts/helper.py paper *)",
+      "Bash(python3 scripts/helper.py beat *)",
+      "Bash(python3 scripts/helper.py held)",
+      "Bash(python3 scripts/helper.py stats)",
+      "Bash(python3 scripts/helper.py clean-orphans)",
+      "Bash(python3 scripts/helper.py check-upstream *)",
+      "Bash(git -C rare-diseases pull --ff-only)",
+      "Edit(/rare-diseases/.pnp/raredx/**)"
+    ],
+    "ask": [
+      "Bash(python3 scripts/helper.py build-answer * --allow-dose*)",
+      "Bash(*rare.sh link*)",
+      "Bash(*rare.sh claim*)",
+      "Bash(*rare.sh unlink*)",
+      "Bash(*rare.sh forget-me*)"
+    ],
+    "deny": [
+      "Read(/rare-diseases/.pnp/key)",
+      "Edit(/rare-diseases/.pnp/key)",
+      "Bash(*.pnp/key*)",
+      "Bash(*rare.sh next*)",
+      "Bash(*rare.sh beat*)",
+      "Bash(*rare.sh answer*)",
+      "Bash(*rare.sh release*)"
+    ]
+  }
+}

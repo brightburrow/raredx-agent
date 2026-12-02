@@ -6,10 +6,18 @@
   "archive_for_eval": false,
   "default_kinds": ["extract", "review"],
   "default_level": "",
-  "pnp_model": "gemini-4-neon-medium",
+  "cli_backend": "claude",
+  "pnp_model": "claude-sonnet-5-5",
   "pnp_link": "off",
   "min_request_interval_s": 3.5,
   "cli_routing": {
+    "link": {"model": "claude-haiku-5-5", "effort": "low", "pnp_model": "claude-haiku-5-5"},
+    "extract": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"},
+    "review": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"},
+    "verify": {"model": "claude-sonnet-5-5", "effort": "high", "pnp_model": "claude-sonnet-5-5"},
+    "read": {"model": "claude-opus-5-5", "effort": "medium", "pnp_model": "claude-opus-5-5"}
+  },
+  "cli_routing_agy": {
     "extract": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
     "review": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
     "verify": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
