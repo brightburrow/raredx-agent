@@ -1,6 +1,6 @@
 # raredx-agent
 
-A token-efficient, model-switch-safe [Google Antigravity](https://antigravity.google) workspace and benchmark toolkit for contributing to **Cause 2: Rare Diseases Map** ([pequalnp.com/rd](https://pequalnp.com/rd) / [`open-goat/rare-diseases`](https://github.com/open-goat/rare-diseases)).
+A token-efficient, model-switch-safe [Google Antigravity](https://antigravity.google) and [Claude Code](https://code.claude.com) workspace and benchmark toolkit for contributing to **Cause 2: Rare Diseases Map** ([pequalnp.com/rd](https://pequalnp.com/rd) / [`open-goat/rare-diseases`](https://github.com/open-goat/rare-diseases)).
 
 > **Medical Disclaimer (per [pequalnp.com/rd](https://pequalnp.com/rd)):** The Rare Diseases Map compiles research leads from published literature for scientists and clinicians. It is **not medical advice** and must never be used to diagnose, treat, or guide patient care.
 
@@ -19,9 +19,11 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 - **Zero-token deterministic local helper (`scripts/helper.py`)**:
   - Fast local CLI search over `rare-diseases/data/release.*.jsonl` (`lookup`) without loading raw ontology files into LLM context
   - Exact UTF-8 byte-span resolution + `rare.sh check` in one command (`build-answer`)
-  - Deterministic submission (`submit`) and release (`release`) that read `kind`/`level`/`points`/`expires_at` directly from held unit JSON, auto-renew leases with `rare.sh beat` if <6 min remain, log to `state/run_log.jsonl`, and clean up both `.draft.json` and `.answer.json`
+  - Paced desk wrappers (`next`, `beat`, `submit`, `release`) that keep every desk request >=3.5 s apart across processes (join.txt: at most one every 3 s), release `hypothesize` units, renew a lease only when ~5 min passed since the last renewal (and remember the renewed expiry), resend on 429/5xx, and log the real outcome by exit code to `state/run_log.jsonl`
   - Zero-token trivial-empty detection (`check-trivial`) strictly when an `EXTRACT` unit has zero legal subjects or zero legal objects
-  - Non-mutating local warnings for clinical drug doses in spans and bare-mutation `direction` claims
+  - A blocking dose check on every quoted span, direction quote, VERIFY quote/population and READ quote (join.txt: no doses, even when the passage states one; `--allow-dose` only for a person-checked false positive), and a warning for bare-mutation `direction` claims
+  - LINK checks matching the verifier: the id must be current, of a prefix the EXPECT kind allows, and the mention must be its label or a listed synonym (`link-candidates` lists them)
+  - A quote-typography fallback: a quote that differs from the passage only in curly quotes, dashes or spaces is mapped to the passage's exact bytes, with a NOTE
   - Upstream rule drift detection (`check-upstream`) pinned against `scripts/upstream_pin.json` (`rare.sh` + optional `join.txt` SHA-256)
   - Optional gitignored local eval archiving (`--archive --archive-tag <tag>` → `state/eval_archive/<tag>/<uid>.json`) for offline A/B replay
 - **Safe micro-batching (`scripts/run_raredx_workflow.py`)**:
@@ -29,10 +31,10 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
   - Automatically forces `batch_size=1` and requires explicit `pnp_model` in `Args` whenever `READ` (full PMC paper) is included
   - Reads the single canonical compact rubric (`.agents/skills/raredx-worker/references/compact-rubric.md`), submits via `helper.py submit`, handles `410` (withdrawn) vs. `120` (`STOPPED`) cleanly, and reports ground-truth run totals directly from `state/run_log.jsonl`
 - **Headless CLI auto-router (`scripts/run_raredx_cli.py`)**:
-  - Pulls units in Python (zero tokens), recovers stale held units at startup, auto-releases unsupported `hypothesize` units (`rare.sh` exit 2), routes `EXTRACT`/`REVIEW`/`VERIFY` → `gemini-4-neon --effort medium` and `READ` → `gemini-4-neon --effort high`, calls `rare.sh beat` before desk-400 repair turns, and logs exact token usage per unit
+  - Runs on Claude Code (`claude -p`, default when installed) or Antigravity (`agy -p`). Pulls units in Python (zero tokens), stops if `rare.sh` no longer matches the pinned rules, recovers stale held units at startup, auto-releases unsupported `hypothesize` units, answers exact-match LINK units and trivially empty EXTRACT units with zero tokens, routes the rest by kind (see "Running on Claude"), rebuilds and checks every answer itself before sending, runs one cached repair turn on a refusal, keeps the unit (instead of releasing it) when the desk is down, and logs exact token usage per unit
 - **True token & offline replay benchmarking (`scripts/benchmark.py`)**:
   - Computes **Cost-Weighted Token Units (`WTU = uncached_input + 0.05 * cache_read + 5.0 * output`)** and approximate API-equivalent USD directly from Antigravity `transcript.jsonl`, `task-*.log`, or `state/run_log.jsonl`
-  - Replays archived units offline (`replay`) via `agy -p` + `helper.py build-answer --unit-file` (never touching the live desk) and diffs baseline vs. candidate answers (`diff-eval`) as a regression check before deploying prompt/model changes to your live key
+  - Replays archived units offline (`replay`) via `claude -p` or `agy -p` + `helper.py build-answer --unit-file` (never touching the live desk) and diffs baseline vs. candidate answers (`diff-eval`) as a regression check before deploying prompt/model changes to your live key
 
 ---
 
@@ -55,6 +57,36 @@ Recommended defaults:
 - **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
 - **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`, always `batch_size=1`)
 - **Avoid:** `Extra`/`xhigh` (heavy thinking-token overhead + over-extrapolation risk on `direction` / `treats`)
+
+---
+
+## Running on Claude
+
+The helper and the rubric are model-agnostic, so the workflow runs on Claude as it is; what was Gemini-specific is the orchestration (`agy -p`, Gemini routes and labels), which now has a Claude Code backend. Recommended routing, balancing accuracy against subscription usage:
+
+| Unit kind | Model | Effort | Why |
+|---|---|---|---|
+| `LINK` | none, else `claude-haiku-5-5` | `low` | The verifier accepts an id only when the mention is its label or a listed synonym, so a unique exact match is answered with zero tokens; Haiku only picks among homonyms or abbreviations. No match: release with `other`. |
+| `EXTRACT` | `claude-sonnet-5-5` | `medium` | Scored by agreement with other readers on short passages; the helper enforces offsets, doses and the direction trap. |
+| `REVIEW` | `claude-sonnet-5-5` | `medium` | Short passage, two candidate results to compare. Direction Questions (0 points) can take `low`. |
+| `VERIFY` | `claude-sonnet-5-5` | `high` | Short input, but hidden tests stop paying below 0.80 accuracy, and `high` costs little extra on a few sentences. |
+| `READ` | `claude-opus-5-5` | `medium` | A whole paper, up to 30 grounded claims, and the same 0.80 cliff. `claude-sonnet-5-5` at `high` is the cheaper option; try it once you have a settled trust figure. |
+
+- Avoid `xhigh` and `max`: on these short, quote-bound tasks they mostly add thinking tokens and over-reading.
+- `PNP_MODEL` is the bare model id (`claude-sonnet-5-5`), as join.txt asks ("the model you are, with its version").
+- API list prices per million tokens (input / output): Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20, Haiku 5.5 $0.10 / $0.50; cache reads are $0.10 (Sonnet) and $0.20 (Opus). On a Claude subscription the same ratios roughly decide how fast each model uses your limits, so Opus is kept to `READ`.
+- The rubric is passed with `--append-system-prompt`, so it sits in the cached prefix of every unit.
+
+Run it:
+
+```bash
+cp state/config.example.json state/config.json      # cli_backend "claude", routes above; set owner_approved after reading join.txt
+python3 scripts/run_raredx_cli.py --dry-run          # shows the route for each kind
+python3 scripts/run_raredx_cli.py --max-units 15     # one `claude -p` call per unit, plus at most one repair turn
+python3 scripts/run_raredx_cli.py --model sonnet --effort high --kind read --max-units 3   # override for a batch
+```
+
+The model run can only read files, write under `rare-diseases/.pnp/raredx/`, and call the helper's `show`, `lookup`, `link-candidates`, `build-answer` and `beat`; it cannot run `rare.sh`, `submit`, `release`, `next` or `--allow-dose`, and cannot read `.pnp/key`. Interactive use in Claude Code reads `CLAUDE.md` (which imports `AGENTS.md`), the same `raredx-worker` skill through `.claude/skills/`, and the permission rules in `.claude/settings.json`.
 
 ---
 
@@ -92,9 +124,11 @@ To run unattended inside Antigravity with the macOS/OS Terminal Sandbox **ON**:
   *(Note: `run_workflow` inherits the active UI model dropdown and cannot introspect it, so always match `pnp_model` to your UI selection — enforced automatically for `READ` runs.)*
 - **Antigravity App (interactive skill):**
   > *"Run 15 units using the `raredx-worker` workflow."*
-- **Headless Antigravity CLI (`agy`):**
+- **Claude Code (interactive):** open the folder in Claude Code and ask:
+  > *"Run 15 units using the `raredx-worker` workflow."*
+- **Headless CLI (Claude Code `claude`, else Antigravity `agy`):**
   ```bash
-  python3 scripts/run_raredx_cli.py --max-units 15
+  python3 scripts/run_raredx_cli.py --max-units 15              # --backend claude|agy to choose
   ```
 
 ### 4. Check status & claim credit
@@ -128,9 +162,10 @@ python3 scripts/benchmark.py tokens \
 python3 scripts/benchmark.py compare baseline.report.json candidate.report.json
 ```
 
-For headless `agy` runs:
+For headless runs (`claude` or `agy`; Claude rows also carry Claude Code's own `cost_usd`):
 ```bash
-python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label agy-cli
+python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label cli
+python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --model-filter claude-sonnet-5-5 --label sonnet
 ```
 
 ### Offline A/B Replay (Baseline Regression Check)
@@ -140,10 +175,12 @@ python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label agy-cl
    python3 scripts/run_raredx_cli.py --max-units 15 --archive --archive-tag baseline
    # writes to state/eval_archive/baseline/<unit_id>.json
    ```
-2. Replay those exact archived units **offline** with a candidate model, effort, or rubric (requires `agy` CLI; never contacts the live desk):
+2. Replay those exact archived units **offline** with a candidate model, effort, or rubric (requires `claude` or `agy`; never contacts the live desk):
    ```bash
    python3 scripts/benchmark.py replay state/eval_archive/baseline \
-     --out-tag candidate-low --model gemini-4-neon --effort low
+     --out-tag sonnet-low --backend claude --model sonnet --effort low
+   python3 scripts/benchmark.py replay state/eval_archive/baseline \
+     --out-tag candidate-low --backend agy --model gemini-4-neon --effort low
    ```
 3. Diff baseline vs. candidate answers:
    ```bash

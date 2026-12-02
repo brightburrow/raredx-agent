@@ -68,12 +68,18 @@ class TestHelper(unittest.TestCase):
                 }
             ]
         }
-        answer, warnings = helper.build_extract(draft, gap, passage_bytes)
+        # join.txt forbids doses: a dose in a quoted span blocks the answer unless a person allows it
+        with self.assertRaises(ValueError) as ctx:
+            helper.build_extract(draft, gap, passage_bytes)
+        self.assertIn("DOSE", str(ctx.exception))
+        self.assertIn("50 mg/day", str(ctx.exception))
+
+        answer, warnings = helper.build_extract(draft, gap, passage_bytes, allow_dose=True)
         span = answer["claims"][0]["spans"][0]
         self.assertEqual(passage_bytes[span["start"]:span["end"]].decode("utf-8"), span["quote"])
         self.assertGreater(span["start"], passage.index("Mutations"))
         self.assertEqual(len(warnings), 2)
-        self.assertTrue(any("drug dose" in w for w in warnings))
+        self.assertTrue(any("DOSE" in w and "--allow-dose" in w for w in warnings))
         self.assertTrue(any("mutation class" in w for w in warnings))
         self.assertEqual(answer["claims"][0]["direction"]["value"], "loss_of_function")
 

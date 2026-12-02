@@ -107,7 +107,7 @@
 
 ## 4. `READ` (Full PMC Paper, Hidden Gold Tests — 0.80 Cliff!)
 
-- Fetch with `tools/rare.sh paper <unit>`, read the entire `.paper.txt` (abstract + body + figures), and extract ALL stated claims (up to 30; `{"claims": []}` if none) whether or not they answer the unit's `QUESTIONS`.
+- Fetch with `python3 scripts/helper.py paper <unit>`, read the entire `.paper.txt` (abstract + body + figures), and extract ALL stated claims (up to 30; `{"claims": []}` if none) whether or not they answer the unit's `QUESTIONS`.
 - Ground EVERY `subject` and `object` ID via `python3 scripts/helper.py lookup ...` so it exists in `rare-diseases/data/release.<PREFIX>.jsonl`:
   - `drug_target`: `DRUG (CHEMBL|UNII)` → `TARGET (UNIPROT)` | `effect`: `increases_activity | increases_amount | decreases | binds_no_direction | mixed | no_effect`
   - `target_target`: `TARGET (UNIPROT)` → `TARGET (UNIPROT)` *(must differ)* | `effect`: same molecular list
@@ -127,5 +127,5 @@
   - `drug`: `CHEMBL`, `UNII`, `RXCUI`
   - `target`: `UNIPROT`
   - `phenotype`: `HP`
-  - `pathway`: not supported yet → `tools/rare.sh release <unit> other`
-- Answer: `{"id": "<PREFIX>:<local>"}`. Must exist in `rare-diseases/data/release.<PREFIX>.jsonl` and match the mention's sense in context; if unsure, release with `other`.
+  - `pathway`: not supported yet → `python3 scripts/helper.py release <unit> other --model <pnp_model>`
+- Answer: `{"id": "<PREFIX>:<local>"}`. Must be a current (not obsolete) row of `rare-diseases/data/release.<PREFIX>.jsonl`, and the mention must BE that row's `label` or one of its `synonyms` (case, spacing and punctuation aside): the verifier accepts nothing looser, so a near match, a broader term or a guess from context is refused. `python3 scripts/helper.py link-candidates <unit>` lists the ids that qualify; `build-answer` refuses any other. If none fits, release with `other`.

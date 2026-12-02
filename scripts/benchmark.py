@@ -3,12 +3,12 @@
 
 Subcommands:
   - tokens:    Parse Antigravity transcript.jsonl files, workflow task-*.log files,
-               or state/run_log.jsonl (from agy CLI) and compute exact uncached input,
+               or state/run_log.jsonl (from the claude or agy CLI runner) and compute exact uncached input,
                cached read, output/thinking tokens, Cost-Weighted Token Units (WTU),
                and API-equivalent cost.
   - compare:   Compare two saved JSON reports from `benchmark.py tokens --save ...`.
   - replay:    Re-solve archived units from state/eval_archive/<baseline_tag>/ offline
-               using `agy -p` + `helper.py build-answer --unit-file` (never touches the
+               using `claude -p` or `agy -p` + `helper.py build-answer --unit-file` (never touches the
                live desk) and write results into state/eval_archive/<out_tag>/.
   - diff-eval: Compare two directories of archived/replayed unit answers to measure
                self-agreement against your baseline (a regression check, NOT ground
@@ -26,6 +26,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_cli  # noqa: E402
+
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELPER_PY = os.path.join(WORKSPACE, "scripts", "helper.py")
 ARCHIVE_DIR = os.path.join(WORKSPACE, "state", "eval_archive")
@@ -34,12 +37,16 @@ RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "ref
 # Reference API rates per 1M tokens as of 2026-12: (uncached_input, cache_read, output_and_thinking)
 # Used only to compute an approximate API-equivalent USD benchmark; WTU is rate-independent.
 MODEL_RATES_AS_OF = "2026-12"
+# Keys use the API's dash form (claude-sonnet-5-5); match_rates() also accepts dotted names and the
+# sonnet/opus/haiku aliases. Claude cache writes are billed a little above plain input; they are
+# counted as uncached input here (Claude runs also log Claude Code's own cost_usd figure).
 MODEL_RATES = {
     "gemini-4-neon": (3.00, 0.15, 15.00),
     "gemini-4-hydrogen": (1.50, 0.075, 7.50),
     "gemini-4-carbon": (4.00, 0.20, 20.00),
-    "claude-sonnet-5.5": (2.00, 0.10, 10.00),
-    "claude-opus-5.5": (4.00, 0.20, 20.00),
+    "claude-sonnet-5-5": (2.00, 0.10, 10.00),
+    "claude-opus-5-5": (4.00, 0.20, 20.00),
+    "claude-haiku-5-5": (0.10, 0.01, 0.50),
 }
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -48,10 +55,10 @@ AGENT_LINE_RE = re.compile(r"\[agent:[^\]]+\].*?\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 
 def match_rates(model_name: str) -> tuple:
     """Return ((r_in, r_cache, r_out), matched_known_model)."""
-    m = (model_name or "").lower()
-    for prefix, rates in MODEL_RATES.items():
+    m = claude_cli.resolve_model((model_name or "").strip().lower()).replace(".", "-")
+    for prefix in sorted(MODEL_RATES, key=len, reverse=True):
         if prefix in m:
-            return rates, True
+            return MODEL_RATES[prefix], True
     return MODEL_RATES["gemini-4-neon"], False
 
 
@@ -321,7 +328,7 @@ def format_archived_unit_context(unit_obj: dict) -> str:
         for m in mentions:
             lines.append(f"  - kind={m.get('kind')} ids={m.get('ids')} text={m.get('text')!r} bytes={m.get('start')}..{m.get('end')}")
     elif kind == "review":
-        for k in ("slots", "a", "b", "candidates", "question"):
+        for k in ("slots", "results", "a", "b", "candidates", "question"):
             if k in gap:
                 lines.append(f"{k.upper()}: {json.dumps(gap[k], ensure_ascii=False)}")
     elif kind == "verify":
@@ -341,7 +348,7 @@ def format_archived_unit_context(unit_obj: dict) -> str:
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
-    """Replay archived unit JSONs offline using `agy -p` + `helper.py build-answer --unit-file`."""
+    """Replay archived unit JSONs offline using `claude -p` or `agy -p` + `helper.py build-answer --unit-file`."""
     files = sorted(glob.glob(os.path.join(args.baseline_dir, "*.json")))
     if not files:
         print(f"No archived unit JSON files found in {args.baseline_dir}", file=sys.stderr)
@@ -350,6 +357,10 @@ def cmd_replay(args: argparse.Namespace) -> int:
         files = files[: args.limit]
 
     out_dir = os.path.join(ARCHIVE_DIR, re.sub(r"[^A-Za-z0-9._-]+", "-", args.out_tag).strip("-.") or "candidate")
+    backend = args.backend if args.backend != "auto" else ("claude" if shutil.which("claude") else "agy")
+    model = args.model or ("claude-sonnet-5-5" if backend == "claude" else "gemini-4-neon")
+    if backend == "claude":
+        model = claude_cli.resolve_model(model)
     rubric_path = args.rubric or RUBRIC_PATH
     rubric_text = ""
     if os.path.isfile(rubric_path):
@@ -361,16 +372,18 @@ def cmd_replay(args: argparse.Namespace) -> int:
             "baseline_dir": args.baseline_dir,
             "out_dir": out_dir,
             "units_to_replay": len(files),
-            "model": args.model,
+            "backend": backend,
+            "model": model,
             "effort": args.effort,
             "rubric_path": rubric_path,
+            "claude_available": bool(shutil.which("claude")),
             "agy_available": bool(shutil.which("agy")),
         }, indent=2))
         return 0
 
-    agy_bin = shutil.which("agy")
-    if not agy_bin:
-        print("Error: `agy` CLI not found on PATH. Install `agy` to run automated offline replay.", file=sys.stderr)
+    cli_bin = shutil.which(backend)
+    if not cli_bin:
+        print(f"Error: `{backend}` CLI not found on PATH. Install it to run automated offline replay.", file=sys.stderr)
         return 1
 
     os.makedirs(out_dir, exist_ok=True)
@@ -391,34 +404,41 @@ def cmd_replay(args: argparse.Namespace) -> int:
             ans_path = os.path.join(td, f"{uid}.answer.json")
             unit_ctx = format_archived_unit_context(unit_obj)
 
+            helper_cmd = "python3 scripts/helper.py" if backend == "claude" else f"python3 {HELPER_PY}"
             prompt = f"""Offline benchmark replay for unit `{uid}` (DO NOT call rare.sh or contact the live desk!).
-{rubric_text}
+{"" if backend == "claude" else rubric_text}
 
 {unit_ctx}
 
 Write your quote-only draft JSON to `{draft_path}` and validate/resolve byte offsets offline via:
-  `python3 {HELPER_PY} build-answer {uid} {draft_path} --unit-file {fpath} --no-check --out {ans_path}`
+  `{helper_cmd} build-answer {uid} {draft_path} --unit-file {fpath} --no-check --out {ans_path}`
 Fix any BUILD ERROR until it writes `{ans_path}`, then reply DONE.
 """
-            print(f"[{idx}/{len(files)}] Replaying {uid} ({kind}) with {args.model} ({args.effort})...")
-            proc = subprocess.run(
-                [
-                    agy_bin, "-p", prompt,
-                    "--model", args.model,
-                    "--effort", args.effort,
-                    "--output-format", "json",
-                    "--print-timeout", args.timeout,
-                ],
-                cwd=WORKSPACE,
-                capture_output=True,
-                text=True,
-            )
+            print(f"[{idx}/{len(files)}] Replaying {uid} ({kind}) with {backend}:{model} ({args.effort})...")
             usage = {}
-            try:
-                env_out = json.loads(proc.stdout)
-                usage = env_out.get("usage") or {}
-            except Exception:
-                pass
+            if backend == "claude":
+                allowed, disallowed = claude_cli.solver_permissions(offline_paths=["/" + os.path.abspath(td) + "/**"])
+                _st, _reply, usage, _sid = claude_cli.invoke_claude(
+                    cli_bin, prompt, model, args.effort, rubric_text, allowed, disallowed,
+                    WORKSPACE, claude_cli.parse_timeout_s(args.timeout))
+            else:
+                proc = subprocess.run(
+                    [
+                        cli_bin, "-p", prompt,
+                        "--model", model,
+                        "--effort", args.effort,
+                        "--output-format", "json",
+                        "--print-timeout", args.timeout,
+                    ],
+                    cwd=WORKSPACE,
+                    capture_output=True,
+                    text=True,
+                )
+                try:
+                    env_out = json.loads(proc.stdout)
+                    usage = env_out.get("usage") or {}
+                except Exception:
+                    pass
 
             if not os.path.isfile(ans_path):
                 print(f"  Replay failed for {uid}: answer file not produced", file=sys.stderr)
@@ -431,7 +451,7 @@ Fix any BUILD ERROR until it writes `{ans_path}`, then reply DONE.
             cand_rec = {
                 "archived_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
                 "tag": args.out_tag,
-                "model": f"{args.model}-{args.effort}",
+                "model": model if backend == "claude" else f"{model}-{args.effort}",
                 "unit_id": uid,
                 "kind": kind,
                 "level": unit_obj.get("level", ""),
@@ -571,15 +591,16 @@ def main() -> int:
     p_cmp.add_argument("candidate", help="Optimized candidate JSON report")
     p_cmp.set_defaults(func=cmd_compare)
 
-    p_rep = sub.add_parser("replay", help="Offline A/B replay of archived units via agy CLI (never touches live desk)")
+    p_rep = sub.add_parser("replay", help="Offline A/B replay of archived units via claude or agy CLI (never touches live desk)")
     p_rep.add_argument("baseline_dir", help="Directory of archived unit JSONs (e.g. state/eval_archive/baseline)")
     p_rep.add_argument("--out-tag", required=True, help="Output subdirectory tag under state/eval_archive/")
-    p_rep.add_argument("--model", default="gemini-4-neon", help="Candidate agy model slug (default: gemini-4-neon)")
-    p_rep.add_argument("--effort", default="medium", help="Candidate agy effort slug (default: medium)")
+    p_rep.add_argument("--backend", default="auto", choices=["auto", "claude", "agy"], help="Model CLI (default: claude if installed)")
+    p_rep.add_argument("--model", default="", help="Candidate model (claude: sonnet|opus|haiku or full id; agy: e.g. gemini-4-neon)")
+    p_rep.add_argument("--effort", default="medium", help="Candidate effort (default: medium)")
     p_rep.add_argument("--rubric", default="", help="Optional alternative rubric markdown file to test")
     p_rep.add_argument("--limit", type=int, default=0, help="Optional max archived units to replay")
-    p_rep.add_argument("--timeout", default="5m", help="Per-unit agy --print-timeout (default: 5m)")
-    p_rep.add_argument("--dry-run", action="store_true", help="Show replay plan without invoking agy")
+    p_rep.add_argument("--timeout", default="5m", help="Per-unit time limit (default: 5m)")
+    p_rep.add_argument("--dry-run", action="store_true", help="Show replay plan without invoking a model")
     p_rep.set_defaults(func=cmd_replay)
 
     p_de = sub.add_parser("diff-eval", help="Compare offline replay answers between two directories (baseline self-agreement check)")

@@ -17,11 +17,20 @@ Capabilities:
   - held:           Inspect currently held units in rare-diseases/.pnp/raredx/
   - log-result:     Append a unit outcome to state/run_log.jsonl
   - stats:          Summarize persistent run history and local key tag (never prints .pnp/key)
+  - next / beat:    Paced wrappers for rare.sh next / beat (one desk request per >=3.5 s across
+                    every process, hypothesize units released, renewed lease expiry recorded)
+  - show / paper:   Run rare.sh show / paper from inside the clone (no desk request)
+  - link-candidates: List pinned ids whose label or synonym equals a LINK unit's mention
+
+Every desk request (next, beat, answer, release) made through this helper is paced via
+state/desk_pace.json, so the join.txt limit (at most one request every 3 seconds) holds even
+when an LLM agent forgets to sleep between commands.
 """
 
 import argparse
 import collections
 import datetime
+import functools
 import glob
 import hashlib
 import json
@@ -30,6 +39,12 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
+
+try:  # POSIX file lock for the shared desk pacer; Windows falls back to unlocked pacing
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DIR = os.path.join(WORKSPACE, "rare-diseases")
@@ -42,6 +57,23 @@ RUN_LOG = os.path.join(STATE_DIR, "run_log.jsonl")
 CONFIG_PATH = os.path.join(STATE_DIR, "config.json")
 RARE_SH = os.path.join(REPO_DIR, "tools", "rare.sh")
 UPSTREAM_PIN_PATH = os.path.join(WORKSPACE, "scripts", "upstream_pin.json")
+LEASES_PATH = os.path.join(STATE_DIR, "leases.json")
+PACE_PATH = os.path.join(STATE_DIR, "desk_pace.json")
+
+# rare.sh commands that send a request to the desk (pequalnp.com/desk); show, span, check and paper do not
+DESK_COMMANDS = {"next", "answer", "beat", "release"}
+DEFAULT_MIN_INTERVAL_S = 3.5
+LEASE_LENGTH_S = 20 * 60          # join.txt: a lease lasts 20 minutes after it is taken or last renewed
+BEAT_AFTER_S = 5 * 60             # join.txt: beat once before a step if ~5 minutes passed since the last renewal
+
+# LINK answers: the prefixes each EXPECT takes (rare.sh EXPECT); pathway takes no answer yet
+EXPECT_PREFIXES = {
+    "disease": ["MONDO", "ORPHA"],
+    "drug": ["CHEMBL", "UNII", "RXCUI"],
+    "target": ["UNIPROT"],
+    "phenotype": ["HP"],
+    "pathway": [],
+}
 
 PREFIXES_BY_KIND = {
     "drug": ["CHEMBL", "UNII", "RXCUI"],
@@ -56,13 +88,38 @@ LEGAL_EXTRACT_OBJECT_KINDS = {"target", "pathway", "disease", "phenotype"}
 
 VF_SID_RE = re.compile(r"^\[([A-Za-z0-9:_.-]{1,40})\] (.*)$")
 
-# Non-mutating heuristic warning for clinical drug doses inside EXTRACT/READ spans
-# (does not flag molar concentration potency units uM/nM/mM/pM/M)
-DOSE_WARN_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|ug|µg|g|iu|units?)\s*(?:/\s*(?:kg|day|d|m2|h|hr|wk|week|dose)|daily|once|twice|bid|tid|qid|q\d+h|po|iv|sc|im|oral)\b"
-    r"|\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg)\b",
-    re.IGNORECASE,
-)
+# Dose detector for every quoted span/quote (join.txt: "No doses, even when the passage states one").
+# A hit BLOCKS build-answer unless --allow-dose is passed (a human-checked false positive), because an
+# automated runner submits whatever build-answer accepts. Molar concentrations (IC50/EC50/Kd potency:
+# uM/nM/mM/pM/M) and lab concentrations (mg/dL, ng/mL, g/L ...) are not doses and are not flagged.
+_NUM = r"(?:\d+(?:[.,]\d+)?|[⁰¹²³⁴-⁹]+)"
+_SCI = r"(?:\s*(?:[x×*]\s*10\s*(?:\^|e)?\s*[−⁻-]?(?:\d+|[⁰¹²³⁴-⁹]+))|e[+-]?\d+)?"
+_MASS = r"(?:mg|mcg|µg|μg|ug|ng|g|iu|units?|u|ml|µl|μl|ul|mmol|µmol|μmol|umol|nmol|vg|gc|genome copies|vector genomes|cells|pfu|tcid50)"
+_PER = r"(?:kg|m2|m²|day|d|h|hr|hrs|hour|wk|week|month|dose|bw|body ?weight|infusion)"
+DOSE_PATTERNS = [
+    # amount per body size or per time: 10 mg/kg, 20 mg/m2, 1.1 x 10^14 vg/kg, 2 g/day, 5 mg·kg−1
+    _NUM + _SCI + r"\s*" + _MASS + r"\s*(?:/|per|·|⋅|\s)\s*" + _PER + r"\b",
+    _NUM + _SCI + r"\s*" + _MASS + r"\s*(?:·|⋅|\s)\s*kg\s*[−⁻-]\s*[1¹]",
+    # amount with a schedule or route: 400 mg daily, 0.5 g twice daily, 10 mg q12h, 300 mg orally
+    _NUM + r"\s*" + _MASS + r"\s*(?:once|twice|thrice|daily|weekly|bid|b\.i\.d|tid|t\.i\.d|qid|qd|q\.d|q\d+h|po|p\.o|iv|i\.v|sc|s\.c|im|i\.m|oral(?:ly)?|intravenous(?:ly)?|subcutaneous(?:ly)?)\b",
+    # a bare drug amount, also hyphenated ("a 10-mg dose"); not a lab concentration such as mg/dL or ng/mL
+    r"(?<![\w.])" + _NUM + r"(?:\s*|-)(?:mg|mcg|µg|μg|ug|ng|iu)\b(?!\s*/\s*(?:d?l|ml|dl)\b)",
+    # dose units that are doses even without a number next to them
+    r"\b(?:mg|mcg|µg|μg|ug|ng|iu|units?|vg|gc)\s*/\s*(?:kg|m2|m²)\b",
+    r"\bvector genomes?\s*(?:/|per)\s*kg\b",
+    # radiation doses
+    r"(?<![\w.])" + _NUM + r"\s*c?gy\b",
+]
+DOSE_WARN_RE = re.compile("|".join("(?:%s)" % p for p in DOSE_PATTERNS), re.IGNORECASE)
+
+
+def find_dose(text: str):
+    """Return the first dose-like substring in text, or None."""
+    if not isinstance(text, str):
+        return None
+    m = DOSE_WARN_RE.search(text)
+    return m.group(0) if m else None
+
 
 # Non-mutating heuristic warning for gene-causes direction.span that cites only a bare mutation class
 BARE_MUTATION_RE = re.compile(
@@ -72,13 +129,21 @@ BARE_MUTATION_RE = re.compile(
 FUNCTIONAL_CUE_RE = re.compile(
     r"\b(?:los[st]|deficien\w*|absen\w*|inactivat\w*|reduc\w*|impair\w*|disrupt\w*|defect\w*|"
     r"activat\w*|constitutiv\w*|overactiv\w*|overexpress\w*|amplif\w*|gain[- ]of[- ]function|"
-    r"loss[- ]of[- ]function|haploinsufficien\w*|null|abolish\w*|hyperactiv\w*|deplet\w*|silenc\w*|knockout|knockdown)\b",
+    r"loss[- ]of[- ]function|haploinsufficien\w*|null|abolish\w*|hyperactiv\w*|deplet\w*|silenc\w*|knockout|knockdown|"
+    r"lack\w*|decreas\w*|diminish\w*|insufficien\w*|loss|lower\w*|elevat\w*|excess\w*|increas\w*|enhanc\w*|upregulat\w*|"
+    r"downregulat\w*|overproduc\w*|underexpress\w*|non-?functional|dysfunction\w*|inactive)\b",
     re.IGNORECASE,
 )
 
 
 def norm_text(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+def link_norm(s: str) -> str:
+    """Name comparison the LINK verifier describes: case, spacing and punctuation set aside (letters such as
+    Greek alpha/beta or accented letters are kept, so alpha- and beta-thalassemia stay different)."""
+    return re.sub(r"[\W_]+", " ", unicodedata.normalize("NFKC", s or "").casefold()).strip()
 
 
 def collapse_ws(s: str) -> str:
@@ -144,13 +209,94 @@ def parse_iso_utc(ts: str):
         return None
 
 
-def lease_seconds_remaining(unit_data: dict) -> float:
+def _load_json(path: str, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path: str, obj) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def record_lease_expiry(uid: str, expires_at: str) -> None:
+    """rare.sh beat prints the renewed expiry but does not rewrite <unit>.json, so keep it in state/leases.json."""
+    if not uid or not parse_iso_utc(expires_at):
+        return
+    leases = _load_json(LEASES_PATH, {})
+    if not isinstance(leases, dict):
+        leases = {}
+    leases[uid] = expires_at
+    _save_json(LEASES_PATH, leases)
+
+
+def forget_lease(uid: str) -> None:
+    leases = _load_json(LEASES_PATH, {})
+    if isinstance(leases, dict) and uid in leases:
+        leases.pop(uid, None)
+        _save_json(LEASES_PATH, leases)
+
+
+def lease_seconds_remaining(unit_data: dict, uid: str = "") -> float:
+    """Seconds left on the lease: the later of the expiry saved by next and the last expiry beat reported."""
     exp = ((unit_data or {}).get("lease") or {}).get("expires_at")
-    dt = parse_iso_utc(exp)
-    if dt is None:
+    uid = uid or str(((unit_data or {}).get("gap") or {}).get("id") or "")
+    candidates = [dt for dt in (parse_iso_utc(exp),) if dt is not None]
+    if uid:
+        recorded = _load_json(LEASES_PATH, {})
+        if isinstance(recorded, dict):
+            dt = parse_iso_utc(recorded.get(uid))
+            if dt is not None:
+                candidates.append(dt)
+    if not candidates:
         return float("inf")
     now = datetime.datetime.now(datetime.timezone.utc)
-    return (dt - now).total_seconds()
+    return (max(candidates) - now).total_seconds()
+
+
+def min_request_interval() -> float:
+    cfg = _load_json(CONFIG_PATH, {})
+    try:
+        val = float((cfg or {}).get("min_request_interval_s", DEFAULT_MIN_INTERVAL_S))
+    except (TypeError, ValueError):
+        val = DEFAULT_MIN_INTERVAL_S
+    return max(3.0, val)  # join.txt: at most one request every 3 seconds
+
+
+def pace_desk(min_interval_s: float = None, pace_path: str = None) -> float:
+    """Wait until min_interval_s has passed since the last desk request made by ANY process using this
+    helper, then record this request. Returns the seconds waited."""
+    interval = min_request_interval() if min_interval_s is None else float(min_interval_s)
+    path = pace_path or PACE_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    waited = 0.0
+    with open(path, "a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.seek(0)
+            try:
+                last = float((json.loads(fh.read() or "{}") or {}).get("last", 0.0))
+            except (ValueError, AttributeError, TypeError):
+                last = 0.0
+            waited = max(0.0, last + interval - time.time())
+            if waited > 0:
+                time.sleep(waited)
+            fh.seek(0)
+            fh.truncate()
+            fh.write(json.dumps({"last": time.time()}))
+            fh.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return waited
 
 
 def run_rare_cmd(rare_args: list, pnp_model: str = "", pnp_link: str = "") -> subprocess.CompletedProcess:
@@ -159,7 +305,19 @@ def run_rare_cmd(rare_args: list, pnp_model: str = "", pnp_link: str = "") -> su
         env["PNP_MODEL"] = pnp_model
     if pnp_link:
         env["PNP_LINK"] = pnp_link
+    if rare_args and rare_args[0] in DESK_COMMANDS:
+        pace_desk()
     return subprocess.run([RARE_SH] + rare_args, cwd=REPO_DIR, env=env, capture_output=True, text=True)
+
+
+def is_transient_desk_failure(stderr: str) -> bool:
+    """429 (too many requests), 5xx, or no answer at all: the lease is still ours, so wait and resend."""
+    txt = stderr or ""
+    return bool(
+        re.search(r"the desk said \((?:429|5\d\d)\)", txt)
+        or "the desk did not answer" in txt
+        or "the desk could not be reached" in txt
+    )
 
 
 def cleanup_unit_artifacts(uid: str, remove_answer: bool = True, remove_draft: bool = True) -> None:
@@ -171,6 +329,33 @@ def cleanup_unit_artifacts(uid: str, remove_answer: bool = True, remove_draft: b
         p = os.path.join(RX_DIR, f"{uid}.answer.json")
         if os.path.isfile(p):
             os.remove(p)
+    if remove_answer and remove_draft:
+        forget_lease(uid)
+
+
+def held_unit_ids() -> set:
+    if not os.path.isdir(RX_DIR):
+        return set()
+    return {
+        os.path.basename(p)[:-5]
+        for p in glob.glob(os.path.join(RX_DIR, "U-*.json"))
+        if not p.endswith((".answer.json", ".draft.json", ".sent.json"))
+    }
+
+
+def read_held_unit(uid: str) -> dict:
+    with open(os.path.join(RX_DIR, f"{uid}.json"), "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def unit_meta(uid: str) -> tuple:
+    """(kind, level, points) of a held unit, or ("unknown", "", 0) when it cannot be read."""
+    try:
+        d = read_held_unit(uid)
+    except (OSError, ValueError):
+        return "unknown", "", 0
+    terms = (d.get("lease") or {}).get("terms") or {}
+    return str((d.get("gap") or {}).get("kind") or "unknown"), str(terms.get("level") or ""), terms.get("points") or 0
 
 
 def cmd_lookup(args: argparse.Namespace) -> int:
@@ -314,6 +499,66 @@ def find_byte_spans(passage_bytes: bytes, quote: str) -> list:
     return [(m.start(), m.end()) for m in re.finditer(re.escape(qb), passage_bytes)]
 
 
+# Characters an LLM often retypes when it copies a quote: curly quotes, dashes, unusual spaces, the
+# micro sign. Used ONLY as a fallback when a quote is not found verbatim; the answer always carries
+# the passage's own exact bytes, so rare.sh check and the desk still see a verbatim quote.
+_TYPO = {
+    "‘": "'", "’": "'", "‚": "'", "‛": "'", "′": "'", "`": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"', "″": '"',
+    "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "―": "-", "−": "-",
+    "µ": "μ",
+}
+_INVISIBLE = {"­", "​", "‌", "‍", "⁠", "﻿"}
+
+
+def _norm_char(ch: str) -> str:
+    if ch in _INVISIBLE:
+        return ""
+    return unicodedata.normalize("NFKC", _TYPO.get(ch, ch))
+
+
+@functools.lru_cache(maxsize=16)
+def normalize_with_map(text: str) -> tuple:
+    """Return (normalized text, starts, ends): normalized char i comes from text[starts[i]:ends[i]].
+    Typography is folded (see _TYPO, NFKC) and every run of whitespace becomes one space."""
+    out, starts, ends = [], [], []
+    for i, ch in enumerate(text):
+        m = _norm_char(ch)
+        if not m:
+            continue
+        if m.isspace():
+            if out and out[-1] == " ":
+                ends[-1] = i + 1
+                continue
+            out.append(" ")
+            starts.append(i)
+            ends.append(i + 1)
+            continue
+        for mc in m:
+            out.append(mc)
+            starts.append(i)
+            ends.append(i + 1)
+    return "".join(out), tuple(starts), tuple(ends)
+
+
+def find_normalized(text: str, quote: str) -> list:
+    """Char ranges (start, end) of text whose normalized form equals the normalized quote."""
+    nt, st, en = normalize_with_map(text)
+    nq = normalize_with_map(quote)[0].strip()
+    if not nq:
+        return []
+    hits = []
+    i = nt.find(nq)
+    while i != -1:
+        hits.append((st[i], en[i + len(nq) - 1]))
+        i = nt.find(nq, i + 1)
+    return hits
+
+
+def _note(msg: str) -> None:
+    print(f"NOTE: {msg}", file=sys.stderr)
+
+
 def context_snippet(passage_bytes: bytes, start: int, end: int, pad: int = 40) -> str:
     lo = max(0, start - pad)
     hi = min(len(passage_bytes), end + pad)
@@ -341,10 +586,22 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
 
     matches = find_byte_spans(passage_bytes, quote)
     if not matches:
+        text = passage_bytes.decode("utf-8", "replace")
+        char_hits = find_normalized(text, quote)
+        matches = [(len(text[:cs].encode("utf-8")), len(text[:ce].encode("utf-8"))) for cs, ce in char_hits]
+        if matches:
+            _note(
+                f"{label}: {quote!r} is not verbatim; matched after folding quotes/dashes/whitespace. "
+                f"Using the passage's exact words: {passage_bytes[matches[0][0]:matches[0][1]].decode('utf-8')!r}"
+            )
+    if not matches:
         raise ValueError(f"{label}: quote not found verbatim in passage: {quote!r}")
+
+    def _span(s, e):
+        return {"start": s, "end": e, "quote": passage_bytes[s:e].decode("utf-8")}
+
     if len(matches) == 1:
-        s, e = matches[0]
-        return {"start": s, "end": e, "quote": quote}
+        return _span(*matches[0])
 
     if prefer_ranges:
         best_score = -1
@@ -357,8 +614,7 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
             elif covered == best_score:
                 best.append((s, e))
         if len(best) == 1 and best_score > 0:
-            s, e = best[0]
-            return {"start": s, "end": e, "quote": quote}
+            return _span(*best[0])
 
     lines = [f"{label}: quote appears {len(matches)} times; add a few surrounding words or pass explicit start/end:"]
     for s, e in matches[:5]:
@@ -366,8 +622,31 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
     raise ValueError("\n".join(lines))
 
 
-def build_extract(draft: dict, gap: dict, passage_bytes: bytes) -> tuple:
+DOSE_HELP = (
+    "join.txt: no doses, even when the passage states one. Quote words without the dose, or leave the claim out "
+    "if only dose-bearing words support it. Only a person who has checked that this is not a dose may rerun "
+    "build-answer with --allow-dose."
+)
+
+
+def _check_dose(where: str, text: str, issues: list) -> None:
+    hit = find_dose(text)
+    if hit:
+        issues.append(f"DOSE: {where} holds {hit!r} ({text!r})")
+
+
+def _finish_dose(issues: list, warnings: list, allow_dose: bool) -> None:
+    if not issues:
+        return
+    if allow_dose:
+        warnings.extend(f"WARNING (--allow-dose): {i}" for i in issues)
+        return
+    raise ValueError("\n".join(issues + [DOSE_HELP]))
+
+
+def build_extract(draft: dict, gap: dict, passage_bytes: bytes, allow_dose: bool = False) -> tuple:
     warnings = []
+    dose_issues = []
     if not isinstance(draft, dict) or "claims" not in draft or not isinstance(draft["claims"], list):
         raise ValueError('EXTRACT draft must be {"claims": [...]}')
 
@@ -395,11 +674,7 @@ def build_extract(draft: dict, gap: dict, passage_bytes: bytes) -> tuple:
         resolved_spans = []
         for j, sp in enumerate(raw_spans):
             r = resolve_span_item(passage_bytes, sp, prefer_ranges=prefer, label=f"claims[{i}].spans[{j}]")
-            if DOSE_WARN_RE.search(r["quote"]):
-                warnings.append(
-                    f"WARNING: claims[{i}].spans[{j}] may contain a drug dose ({r['quote']!r}). "
-                    "Per join.txt, choose a span without doses or omit the claim if only support holds a dose."
-                )
+            _check_dose(f"claims[{i}].spans[{j}]", r["quote"], dose_issues)
             resolved_spans.append(r)
         c_out["spans"] = resolved_spans
 
@@ -417,6 +692,7 @@ def build_extract(draft: dict, gap: dict, passage_bytes: bytes) -> tuple:
                 resolved_dspan = resolve_span_item(
                     passage_bytes, dsp, prefer_ranges=prefer, label=f"claims[{i}].direction.span"
                 )
+                _check_dose(f"claims[{i}].direction.span", resolved_dspan["quote"], dose_issues)
                 if BARE_MUTATION_RE.search(resolved_dspan["quote"]) and not FUNCTIONAL_CUE_RE.search(resolved_dspan["quote"]):
                     warnings.append(
                         f"WARNING: claims[{i}].direction={val} cites {resolved_dspan['quote']!r}, which mentions a mutation class "
@@ -426,12 +702,14 @@ def build_extract(draft: dict, gap: dict, passage_bytes: bytes) -> tuple:
                 c_out["direction"] = {"value": val, "span": resolved_dspan}
         out_claims.append(c_out)
 
+    _finish_dose(dose_issues, warnings, allow_dose)
     return {"claims": out_claims}, warnings
 
 
-def build_review(draft: dict, passage_bytes: bytes) -> tuple:
+def build_review(draft: dict, passage_bytes: bytes, allow_dose: bool = False) -> tuple:
     if not isinstance(draft, dict) or "verdicts" not in draft or not isinstance(draft["verdicts"], list):
         raise ValueError('REVIEW draft must be {"verdicts": [...]}')
+    warnings, dose_issues = [], []
     out_verdicts = []
     for i, v in enumerate(draft["verdicts"]):
         if not isinstance(v, dict):
@@ -446,19 +724,27 @@ def build_review(draft: dict, passage_bytes: bytes) -> tuple:
                 resolve_span_item(passage_bytes, sp, label=f"verdicts[{i}].spans[{j}]")
                 for j, sp in enumerate(raw_spans)
             ]
+            for j, sp in enumerate(v_out["spans"]):
+                _check_dose(f"verdicts[{i}].spans[{j}]", sp["quote"], dose_issues)
         out_verdicts.append(v_out)
-    return {"verdicts": out_verdicts}, []
+    _finish_dose(dose_issues, warnings, allow_dose)
+    return {"verdicts": out_verdicts}, warnings
 
 
-def build_verify(draft: dict, passage_bytes: bytes) -> tuple:
+def build_verify(draft: dict, passage_bytes: bytes, allow_dose: bool = False) -> tuple:
     if not isinstance(draft, dict) or "relation" not in draft:
         raise ValueError('VERIFY draft must be {"relation": ...}')
+    warnings, dose_issues = [], []
     rel = draft["relation"]
+    population = draft.get("population").strip() if isinstance(draft.get("population"), str) else ""
+    if population:
+        _check_dose("population", population, dose_issues)
     if rel == "not_stated":
         out = {"relation": "not_stated"}
-        if isinstance(draft.get("population"), str) and draft["population"].strip():
-            out["population"] = draft["population"].strip()
-        return out, []
+        if population:
+            out["population"] = population
+        _finish_dose(dose_issues, warnings, allow_dose)
+        return out, warnings
 
     sent_lines = []
     for ln in passage_bytes.decode("utf-8").split("\n"):
@@ -471,6 +757,11 @@ def build_verify(draft: dict, passage_bytes: bytes) -> tuple:
     if not isinstance(raw_qs, list) or not raw_qs:
         raise ValueError(f"VERIFY relation={rel} requires 1 to 3 quotes")
 
+    def _fold_in(sentence: str, q: str):
+        hits = find_normalized(sentence, q)
+        subs = sorted({sentence[s:e] for s, e in hits})
+        return subs[0] if len(subs) == 1 else None
+
     resolved_qs = []
     for i, item in enumerate(raw_qs):
         if isinstance(item, str):
@@ -479,34 +770,50 @@ def build_verify(draft: dict, passage_bytes: bytes) -> tuple:
             sid, q = item.get("sid"), item.get("quote")
         else:
             raise ValueError(f"quotes[{i}] must be a string or {{sid, quote}}")
-        if not isinstance(q, str) or not (8 <= len(q) <= 400):
-            raise ValueError(f"quotes[{i}].quote must be 8 to 400 characters")
+        if not isinstance(q, str) or not q:
+            raise ValueError(f"quotes[{i}].quote must be a non-empty string")
         if sid:
             if sid not in by_sid:
                 raise ValueError(f"quotes[{i}].sid {sid!r} not found in unit sentences")
             if q not in by_sid[sid]:
-                raise ValueError(f"quotes[{i}].quote not verbatim inside sentence [{sid}]")
-            resolved_qs.append({"sid": sid, "quote": q})
+                folded = _fold_in(by_sid[sid], q)
+                if folded is None:
+                    raise ValueError(f"quotes[{i}].quote not verbatim inside sentence [{sid}]")
+                _note(f"quotes[{i}]: matched after folding quotes/dashes/whitespace; using {folded!r}")
+                q = folded
         else:
             hits = [s for s, txt in sent_lines if q in txt]
+            if not hits:
+                folded = [(s, _fold_in(txt, q)) for s, txt in sent_lines]
+                folded = [(s, f) for s, f in folded if f is not None]
+                if len(folded) == 1:
+                    _note(f"quotes[{i}]: matched after folding quotes/dashes/whitespace; using {folded[0][1]!r}")
+                    hits, q = [folded[0][0]], folded[0][1]
+                elif len(folded) > 1:
+                    hits = [s for s, _ in folded]
             if not hits:
                 raise ValueError(f"quotes[{i}]: quote not found inside any single sentence: {q!r}")
             if len(hits) > 1:
                 raise ValueError(f"quotes[{i}]: quote matches multiple sentences ({hits}); specify explicit 'sid'")
-            resolved_qs.append({"sid": hits[0], "quote": q})
+            sid = hits[0]
+        if not (8 <= len(q) <= 400):
+            raise ValueError(f"quotes[{i}].quote must be 8 to 400 characters")
+        _check_dose(f"quotes[{i}]", q, dose_issues)
+        resolved_qs.append({"sid": sid, "quote": q})
 
     out = {"relation": rel, "evidence": draft.get("evidence"), "quotes": resolved_qs}
-    if isinstance(draft.get("population"), str) and draft["population"].strip():
-        out["population"] = draft["population"].strip()
-    return out, []
+    if population:
+        out["population"] = population
+    _finish_dose(dose_issues, warnings, allow_dose)
+    return out, warnings
 
 
-def build_read(draft: dict, uid: str, paper_text: str = None) -> tuple:
-    warnings = []
+def build_read(draft: dict, uid: str, paper_text: str = None, allow_dose: bool = False) -> tuple:
+    warnings, dose_issues = [], []
     if paper_text is None:
         paper_path = os.path.join(RX_DIR, f"{uid}.paper.txt")
         if not os.path.isfile(paper_path):
-            raise FileNotFoundError(f"Paper not fetched yet: run tools/rare.sh paper {uid}")
+            raise FileNotFoundError(f"Paper not fetched yet: run python3 scripts/helper.py paper {uid}")
         with open(paper_path, "r", encoding="utf-8", errors="replace") as f:
             paper_text = f.read()
     paper_collapsed = collapse_ws(paper_text)
@@ -519,14 +826,21 @@ def build_read(draft: dict, uid: str, paper_text: str = None) -> tuple:
     for i, c in enumerate(draft["claims"]):
         if not isinstance(c, dict):
             raise ValueError(f"claims[{i}] must be an object")
-        qs = [collapse_ws(q) for q in (c.get("quotes") or [])]
-        for j, q in enumerate(qs):
+        qs = []
+        for j, raw_q in enumerate(c.get("quotes") or []):
+            q = collapse_ws(raw_q) if isinstance(raw_q, str) else ""
+            if q and q not in paper_collapsed:
+                hits = find_normalized(paper_collapsed, q)
+                if hits:
+                    folded = paper_collapsed[hits[0][0]:hits[0][1]]
+                    _note(f"claims[{i}].quotes[{j}]: matched after folding quotes/dashes/whitespace; using {folded!r}")
+                    q = folded
             if not (20 <= len(q) <= 400):
                 raise ValueError(f"claims[{i}].quotes[{j}] length is {len(q)} (must be 20..400)")
             if q not in paper_collapsed:
                 raise ValueError(f"claims[{i}].quotes[{j}] not found verbatim in paper text: {q!r}")
-            if DOSE_WARN_RE.search(q):
-                warnings.append(f"WARNING: claims[{i}].quotes[{j}] may contain a drug dose ({q!r}).")
+            _check_dose(f"claims[{i}].quotes[{j}]", q, dose_issues)
+            qs.append(q)
 
         for field in ("subject", "object"):
             val = c.get(field, "")
@@ -553,25 +867,93 @@ def build_read(draft: dict, uid: str, paper_text: str = None) -> tuple:
             "quotes": qs,
         })
 
+    _finish_dose(dose_issues, warnings, allow_dose)
     return {"claims": out_claims}, warnings
 
 
-def build_link(draft: dict) -> tuple:
+def link_mention_text(gap: dict, passage_bytes: bytes) -> str:
+    m = (gap or {}).get("mention") or {}
+    s, e = m.get("start"), m.get("end")
+    if isinstance(s, int) and isinstance(e, int) and 0 <= s < e <= len(passage_bytes):
+        return passage_bytes[s:e].decode("utf-8", "replace")
+    return ""
+
+
+def link_candidates(mention: str, expect: str) -> list:
+    """Current (non-obsolete) rows of the EXPECT's pinned tables whose label or a synonym equals the mention
+    once case, spacing and punctuation are set aside: the only ids the LINK verifier can accept."""
+    key = link_norm(mention)
+    out = []
+    if not key:
+        return out
+    for pre in EXPECT_PREFIXES.get(expect or "", []):
+        try:
+            rows = load_table(pre)
+        except FileNotFoundError:
+            continue
+        for row in rows:
+            if row.get("obsolete"):
+                continue
+            names = [row.get("label") or ""] + list(row.get("synonyms") or [])
+            hit = next((n for n in names if n and link_norm(n) == key), None)
+            if hit is not None:
+                out.append({"id": row["id"], "label": row.get("label") or "", "matched": hit,
+                            "match_type": "label" if hit == (row.get("label") or "") else "synonym"})
+    return out
+
+
+def link_fast_choice(mention: str, candidates: list, expect: str) -> tuple:
+    """(id, reason) when a LINK unit can be answered with no model call, else (None, reason).
+    Safe only when the match is unique within each ontology and the mention is not a short abbreviation."""
+    if not candidates:
+        return None, "no_exact_label_or_synonym"
+    by_prefix = collections.defaultdict(list)
+    for c in candidates:
+        by_prefix[c["id"].split(":", 1)[0]].append(c)
+    if any(len(v) > 1 for v in by_prefix.values()):
+        return None, "ambiguous_within_ontology"
+    stripped = (mention or "").strip()
+    if len(link_norm(stripped)) < 4 or (len(stripped) <= 6 and not re.search(r"[a-z]", stripped)):
+        return None, "short_or_abbreviation"
+    for pre in EXPECT_PREFIXES.get(expect or "", []):
+        if pre in by_prefix:
+            return by_prefix[pre][0]["id"], f"unique_exact_{by_prefix[pre][0]['match_type']}"
+    return None, "no_allowed_prefix"
+
+
+def build_link(draft: dict, gap: dict = None, passage_bytes: bytes = b"") -> tuple:
     warnings = []
     if not isinstance(draft, dict) or not isinstance(draft.get("id"), str):
         raise ValueError('LINK draft must be {"id": "<PREFIX>:<local>"}')
     val = draft["id"].strip()
     pre = val.split(":", 1)[0] if ":" in val else ""
+    expect = (gap or {}).get("expect")
+    if expect is not None:
+        allowed = EXPECT_PREFIXES.get(expect)
+        if not allowed:
+            raise ValueError(f"a {expect} mention takes no answer today: release the unit with reason other")
+        if pre not in allowed:
+            raise ValueError(f"a {expect} mention takes an id of {', '.join(allowed)}, not {pre or val!r}")
     try:
         rows = {r["id"]: r for r in load_table(pre)}
     except FileNotFoundError:
-        rows = {}
-    if val in rows:
-        row = rows[val]
+        rows = None
+    if rows is not None:
+        row = rows.get(val)
+        if row is None:
+            raise ValueError(f"{val} is not in data/release.{pre}.jsonl (git -C rare-diseases pull --ff-only, or release with other)")
         if row.get("obsolete"):
-            warnings.append(f"WARNING: {val} ({row.get('label')}) is marked obsolete")
-        else:
-            print(f"LINK MATCH: {val} -> {row.get('label')} (synonyms: {row.get('synonyms', [])[:5]})")
+            raise ValueError(f"{val} ({row.get('label')}) is obsolete; the verifier takes only current ids")
+        mention = link_mention_text(gap, passage_bytes)
+        names = [row.get("label") or ""] + list(row.get("synonyms") or [])
+        if mention and link_norm(mention) not in {link_norm(n) for n in names if n}:
+            raise ValueError(
+                f"the mention {mention!r} is not the label or a synonym of {val} ({row.get('label')!r}; synonyms: "
+                f"{(row.get('synonyms') or [])[:8]}). The LINK verifier accepts only an exact label/synonym match "
+                "(case, spacing and punctuation aside). Run `python3 scripts/helper.py link-candidates <unit>` "
+                "or release the unit with reason other."
+            )
+        print(f"LINK MATCH: {val} -> {row.get('label')}")
     return {"id": val}, warnings
 
 
@@ -631,15 +1013,15 @@ def cmd_build_answer(args: argparse.Namespace) -> int:
 
     try:
         if kind == "extract":
-            answer, warnings = build_extract(draft, gap, passage_bytes)
+            answer, warnings = build_extract(draft, gap, passage_bytes, allow_dose=args.allow_dose)
         elif kind == "review":
-            answer, warnings = build_review(draft, passage_bytes)
+            answer, warnings = build_review(draft, passage_bytes, allow_dose=args.allow_dose)
         elif kind == "verify":
-            answer, warnings = build_verify(draft, passage_bytes)
+            answer, warnings = build_verify(draft, passage_bytes, allow_dose=args.allow_dose)
         elif kind == "read":
-            answer, warnings = build_read(draft, uid, paper_text=unit_data.get("paper_text"))
+            answer, warnings = build_read(draft, uid, paper_text=unit_data.get("paper_text"), allow_dose=args.allow_dose)
         elif kind == "link":
-            answer, warnings = build_link(draft)
+            answer, warnings = build_link(draft, gap, passage_bytes)
         else:
             raise ValueError(f"Unsupported unit kind: {kind}")
     except Exception as exc:
@@ -680,9 +1062,135 @@ def cmd_build_answer(args: argparse.Namespace) -> int:
     return 0
 
 
+def _echo(res: subprocess.CompletedProcess) -> None:
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
+
+
+def _is_stopped(res: subprocess.CompletedProcess) -> bool:
+    return res.returncode == 120 or "STOPPED by a notice" in (res.stderr or "")
+
+
+def desk_with_retry(rare_args: list, pnp_model: str, pnp_link: str, tries: int = 3, backoff_s=(15, 45)) -> subprocess.CompletedProcess:
+    """Send one desk request; on 429/5xx/no answer wait and resend (paced), at most `tries` times in all.
+    The lease stays ours on such failures, so resending is safe; a 410 or 400 is never retried."""
+    res = run_rare_cmd(rare_args, pnp_model=pnp_model, pnp_link=pnp_link)
+    for attempt in range(1, tries):
+        if res.returncode == 0 or not is_transient_desk_failure(res.stderr):
+            break
+        wait = backoff_s[min(attempt - 1, len(backoff_s) - 1)]
+        print(f"desk busy or unreachable ({res.stderr.strip()[:80]!r}); retrying {rare_args[0]} in {wait}s", file=sys.stderr)
+        time.sleep(wait)
+        res = run_rare_cmd(rare_args, pnp_model=pnp_model, pnp_link=pnp_link)
+    return res
+
+
+def cmd_next(args: argparse.Namespace) -> int:
+    """Paced rare.sh next. Prints NEXT_UNIT <id> <kind> on success, NEXT_WAIT <s> when the queue is empty.
+    A hypothesize unit (not open to outside contributors) is released at once with reason other."""
+    before = held_unit_ids()
+    rare_args = ["next"]
+    if args.another:
+        rare_args.append("--another")
+    if args.kind:
+        rare_args += ["--kind", args.kind]
+    if args.level:
+        rare_args += ["--level", args.level]
+    res = run_rare_cmd(rare_args, pnp_model=args.model, pnp_link=args.pnp_link)
+    _echo(res)
+    if _is_stopped(res):
+        return 120
+    if res.returncode == 2 and "hypothesize units are not open" in (res.stderr or ""):
+        m = re.search(r"release (U-[0-9a-f]{16}) other", res.stderr)
+        if m:
+            uid = m.group(1)
+            rel = run_rare_cmd(["release", uid, "other"], pnp_model=args.model, pnp_link=args.pnp_link)
+            _echo(rel)
+            action = "released" if rel.returncode in (0, 3) else "error"
+            append_run_log(uid, "hypothesize", "", 0, args.model, action, "hypothesize: not open to outside contributors")
+            forget_lease(uid)
+        return 2
+    if res.returncode != 0:
+        return res.returncode
+    new = sorted(held_unit_ids() - before)
+    if new:
+        for uid in new:
+            kind, level, points = unit_meta(uid)
+            print(f"NEXT_UNIT {uid} {kind} level={level or 'n/a'} points={points}")
+        return 0
+    m = re.search(r"ask again in (\d+) s", res.stdout or "")
+    print(f"NEXT_WAIT {m.group(1) if m else 120}")
+    return 0
+
+
+def cmd_beat(args: argparse.Namespace) -> int:
+    """Paced rare.sh beat, run only when about 5 minutes have passed since the last renewal (join.txt)."""
+    uid = args.unit
+    try:
+        unit_data = read_held_unit(uid)
+    except (OSError, ValueError):
+        print(f"Error: no held unit {uid}", file=sys.stderr)
+        return 1
+    rem = lease_seconds_remaining(unit_data, uid)
+    age = LEASE_LENGTH_S - rem if rem != float("inf") else float("inf")
+    if not args.force and age < args.min_age_s:
+        print(f"BEAT_SKIPPED {uid}: renewed {int(max(age, 0))}s ago, {int(rem)}s left (beat only after ~{args.min_age_s}s)")
+        return 0
+    res = run_rare_cmd(["beat", uid], pnp_model=args.model, pnp_link=args.pnp_link)
+    _echo(res)
+    kind, level, points = unit_meta(uid)
+    if res.returncode == 0:
+        m = re.search(r"lease until (\S+)", res.stdout or "")
+        if m:
+            record_lease_expiry(uid, m.group(1))
+        print(f"BEAT_OK {uid} until {m.group(1) if m else '?'}")
+        return 0
+    if res.returncode == 3:
+        append_run_log(uid, kind, level, points, args.model, "withdrawn", res.stderr.strip()[:120])
+        cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
+        return 3
+    if _is_stopped(res):
+        append_run_log(uid, kind, level, points, args.model, "stopped", res.stderr.strip()[:120])
+        return 120
+    return res.returncode
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    res = run_rare_cmd(["show", args.unit])
+    _echo(res)
+    return res.returncode
+
+
+def cmd_paper(args: argparse.Namespace) -> int:
+    res = run_rare_cmd(["paper", args.unit])
+    _echo(res)
+    return res.returncode
+
+
+def cmd_link_candidates(args: argparse.Namespace) -> int:
+    try:
+        unit_data = read_held_unit(args.unit)
+    except (OSError, ValueError):
+        print(f"Error: no held unit {args.unit}", file=sys.stderr)
+        return 1
+    gap = unit_data.get("gap") or {}
+    passage_path = os.path.join(RX_DIR, f"{args.unit}.passage.txt")
+    passage_bytes = open(passage_path, "rb").read() if os.path.isfile(passage_path) else b""
+    mention = link_mention_text(gap, passage_bytes)
+    cands = link_candidates(mention, gap.get("expect"))
+    choice, why = link_fast_choice(mention, cands, gap.get("expect"))
+    print(json.dumps({"mention": mention, "expect": gap.get("expect"), "candidates": cands,
+                      "fast_choice": choice, "fast_reason": why}, ensure_ascii=False, indent=1))
+    return 0
+
+
 def cmd_submit(args: argparse.Namespace) -> int:
-    """Deterministically submit a held unit: inspect metadata, beat if close to expiry,
-    run rare.sh answer, log exact kind/level/points to state/run_log.jsonl, and clean up."""
+    """Submit a held unit: beat first if the lease is near expiry, run rare.sh answer (resending on 429/5xx),
+    log exact kind/level/points to state/run_log.jsonl, and clean up.
+    Exit codes: 0 sent, 3 withdrawn (410), 4 refused (400 or local check; the lease is still ours),
+    5 the desk kept failing (unit and files kept: stop the run, beat, try later), 120 STOPPED."""
     uid = args.unit
     unit_json_path = os.path.join(RX_DIR, f"{uid}.json")
     ans_path = args.answer or os.path.join(RX_DIR, f"{uid}.answer.json")
@@ -694,38 +1202,28 @@ def cmd_submit(args: argparse.Namespace) -> int:
         print(f"Error: validated answer file not found at {ans_path}", file=sys.stderr)
         return 1
 
-    with open(unit_json_path, "r", encoding="utf-8") as f:
-        unit_data = json.load(f)
+    unit_data = read_held_unit(uid)
+    kind, level, points = unit_meta(uid)
 
-    gap = unit_data.get("gap") or {}
-    terms = (unit_data.get("lease") or {}).get("terms") or {}
-    kind = str(gap.get("kind") or "unknown")
-    level = str(terms.get("level") or "")
-    points = terms.get("points") or 0
-
-    rem_s = lease_seconds_remaining(unit_data)
+    rem_s = lease_seconds_remaining(unit_data, uid)
     if args.beat_threshold_s > 0 and rem_s <= args.beat_threshold_s:
         print(f"Lease for {uid} has {int(rem_s)}s remaining; renewing with beat...", file=sys.stderr)
-        b_res = run_rare_cmd(["beat", uid], pnp_model=args.model, pnp_link=args.pnp_link)
+        b_res = desk_with_retry(["beat", uid], args.model, args.pnp_link)
+        _echo(b_res)
         if b_res.returncode == 3:
-            if b_res.stderr.strip():
-                print(b_res.stderr.strip(), file=sys.stderr)
             append_run_log(uid, kind, level, points, args.model, "withdrawn", b_res.stderr.strip()[:120], args.usage_json)
             cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
             return 3
-        if b_res.returncode == 120 or "STOPPED" in b_res.stderr:
-            if b_res.stderr.strip():
-                print(b_res.stderr.strip(), file=sys.stderr)
+        if _is_stopped(b_res):
             append_run_log(uid, kind, level, points, args.model, "stopped", b_res.stderr.strip()[:120], args.usage_json)
             cleanup_unit_artifacts(uid, remove_answer=False, remove_draft=True)
             return 120
-        time.sleep(3.5)
+        m = re.search(r"lease until (\S+)", b_res.stdout or "")
+        if b_res.returncode == 0 and m:
+            record_lease_expiry(uid, m.group(1))
 
-    res = run_rare_cmd(["answer", uid, ans_path], pnp_model=args.model, pnp_link=args.pnp_link)
-    if res.stdout.strip():
-        print(res.stdout.strip())
-    if res.stderr.strip():
-        print(res.stderr.strip(), file=sys.stderr)
+    res = desk_with_retry(["answer", uid, ans_path], args.model, args.pnp_link)
+    _echo(res)
 
     if res.returncode == 0:
         append_run_log(uid, kind, level, points, args.model, "submitted", args.reason, args.usage_json)
@@ -738,62 +1236,62 @@ def cmd_submit(args: argparse.Namespace) -> int:
         cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
         return 3
 
-    if res.returncode == 120 or "STOPPED" in res.stderr:
+    if _is_stopped(res):
         append_run_log(uid, kind, level, points, args.model, "stopped", res.stderr.strip()[:120], args.usage_json)
         cleanup_unit_artifacts(uid, remove_answer=False, remove_draft=True)
         return 120
 
-    if "REFUSED by the desk:" in res.stderr:
-        # Distinct exit code 4: repairable desk 400 semantic feedback (lease stays ours)
+    if "REFUSED by the desk:" in res.stderr or "Nothing was sent" in res.stderr:
+        # 4: repairable. Either the desk refused it (400) or rare.sh's own check refused it before sending;
+        # in both cases the lease stays ours and a fixed answer can be sent.
         return 4
+
+    if is_transient_desk_failure(res.stderr):
+        append_run_log(uid, kind, level, points, args.model, "error", "desk unavailable: " + res.stderr.strip()[:100], args.usage_json)
+        return 5
 
     return res.returncode
 
 
 def cmd_release(args: argparse.Namespace) -> int:
     uid = args.unit
-    unit_json_path = os.path.join(RX_DIR, f"{uid}.json")
-    kind, level, points = "unknown", "", 0
-    if os.path.isfile(unit_json_path):
-        try:
-            with open(unit_json_path, "r", encoding="utf-8") as f:
-                unit_data = json.load(f)
-            kind = str((unit_data.get("gap") or {}).get("kind") or "unknown")
-            terms = (unit_data.get("lease") or {}).get("terms") or {}
-            level = str(terms.get("level") or "")
-            points = terms.get("points") or 0
-        except Exception:
-            pass
-
-    res = run_rare_cmd(["release", uid, args.reason], pnp_model=args.model, pnp_link=args.pnp_link)
-    if res.stdout.strip():
-        print(res.stdout.strip())
-    if res.stderr.strip():
-        print(res.stderr.strip(), file=sys.stderr)
-
+    kind, level, points = unit_meta(uid)
+    res = desk_with_retry(["release", uid, args.reason], args.model, args.pnp_link)
+    _echo(res)
     note = args.note or args.reason
-    append_run_log(uid, kind, level, points, args.model, "released", note, args.usage_json)
-    cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
-    print(f"RELEASED & LOGGED: {uid} (kind={kind}, reason={note})")
+    if res.returncode == 0:
+        append_run_log(uid, kind, level, points, args.model, "released", note, args.usage_json)
+        cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
+        print(f"RELEASED & LOGGED: {uid} (kind={kind}, reason={note})")
+        return 0
+    if res.returncode == 3:
+        # 410: the lease was already gone or the unit withdrawn; rare.sh dropped the unit.
+        append_run_log(uid, kind, level, points, args.model, "withdrawn", f"{note}; {res.stderr.strip()[:100]}", args.usage_json)
+        cleanup_unit_artifacts(uid, remove_answer=True, remove_draft=True)
+        return 3
+    # Not released: the unit and its files are still here, so the release can be tried again.
+    append_run_log(uid, kind, level, points, args.model, "error", f"release failed ({res.returncode}): {res.stderr.strip()[:100]}", args.usage_json)
+    print(f"RELEASE FAILED: {uid} is still held (exit {res.returncode}); run release again later", file=sys.stderr)
     return res.returncode
 
 
 def cmd_clean_orphans(_args: argparse.Namespace) -> int:
-    if not os.path.isdir(RX_DIR):
-        print("Cleaned 0 orphan files.")
-        return 0
-    held_ids = {
-        os.path.basename(p)[:-5]
-        for p in glob.glob(os.path.join(RX_DIR, "U-*.json"))
-        if not p.endswith((".answer.json", ".draft.json", ".sent.json"))
-    }
+    held_ids = held_unit_ids()
     removed = 0
-    for suffix in (".answer.json", ".draft.json"):
-        for p in glob.glob(os.path.join(RX_DIR, f"U-*{suffix}")):
-            uid = os.path.basename(p)[: -len(suffix)]
-            if uid not in held_ids:
-                os.remove(p)
-                removed += 1
+    if os.path.isdir(RX_DIR):
+        for suffix in (".answer.json", ".draft.json"):
+            for p in glob.glob(os.path.join(RX_DIR, f"U-*{suffix}")):
+                uid = os.path.basename(p)[: -len(suffix)]
+                if uid not in held_ids:
+                    os.remove(p)
+                    removed += 1
+    leases = _load_json(LEASES_PATH, {})
+    if isinstance(leases, dict):
+        stale = [u for u in leases if u not in held_ids]
+        for u in stale:
+            leases.pop(u, None)
+        if stale:
+            _save_json(LEASES_PATH, leases)
     print(f"Cleaned {removed} orphan file(s).")
     return 0
 
@@ -863,7 +1361,7 @@ def cmd_held(_args: argparse.Namespace) -> int:
         l = d.get("lease") or {}
         t = l.get("terms") or {}
         uid = g.get("id", os.path.basename(f))
-        rem = lease_seconds_remaining(d)
+        rem = lease_seconds_remaining(d, uid)
         row = {
             "id": uid,
             "kind": g.get("kind"),
@@ -963,16 +1461,19 @@ def main() -> int:
     p_ba.add_argument("--no-check", action="store_true", help="Skip calling tools/rare.sh check (for offline tests)")
     p_ba.add_argument("--archive", action="store_true", help="Save a local gitignored copy in state/eval_archive/<tag>/ for A/B replay")
     p_ba.add_argument("--archive-tag", default="baseline", help="Subdirectory tag under state/eval_archive/ (default: baseline)")
+    p_ba.add_argument("--allow-dose", action="store_true",
+                      help="Accept quotes the dose detector flags (only after a person checked it is not a dose)")
     p_ba.set_defaults(func=cmd_build_answer)
 
     p_sub = sub.add_parser("submit", help="Submit a held unit, auto-beat if needed, log exact metadata, and clean up artifacts")
     p_sub.add_argument("unit", help="Unit ID (e.g. U-0123456789abcdef)")
-    p_sub.add_argument("--model", required=True, help="Exact active PNP_MODEL label (e.g. gemini-4-neon-medium)")
+    p_sub.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL (e.g. claude-sonnet-5-5)")
     p_sub.add_argument("--pnp-link", default="off", choices=["off", "on"], help="PNP_LINK setting (default: off)")
     p_sub.add_argument("--answer", help="Optional override path to validated answer JSON")
     p_sub.add_argument("--reason", default="", help="Optional reason/note to record in run_log.jsonl")
     p_sub.add_argument("--usage-json", default="", help="Optional serialized JSON token usage")
     p_sub.add_argument("--beat-threshold-s", type=int, default=360, help="Auto-call rare.sh beat if <= this many seconds remain (default: 360)")
+    p_sub.epilog = "exit: 0 sent, 3 withdrawn, 4 refused (repairable), 5 desk unavailable (unit kept), 120 STOPPED"
     p_sub.set_defaults(func=cmd_submit)
 
     p_rel = sub.add_parser("release", help="Release a held unit, log outcome, and clean up artifacts")
@@ -983,6 +1484,34 @@ def main() -> int:
     p_rel.add_argument("--note", default="", help="Detailed note stored in run_log.jsonl")
     p_rel.add_argument("--usage-json", default="", help="Optional serialized JSON token usage")
     p_rel.set_defaults(func=cmd_release)
+
+    p_nx = sub.add_parser("next", help="Paced rare.sh next; prints NEXT_UNIT <id> <kind> or NEXT_WAIT <s>; releases hypothesize units")
+    p_nx.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL")
+    p_nx.add_argument("--pnp-link", default="off", choices=["off", "on"])
+    p_nx.add_argument("--kind", choices=["link", "extract", "review", "verify", "read"])
+    p_nx.add_argument("--level", choices=["warmup", "solid", "hard", "open"])
+    p_nx.add_argument("--another", action="store_true", help="Take one more unit while holding one (a handle holds 2 at most)")
+    p_nx.set_defaults(func=cmd_next)
+
+    p_bt = sub.add_parser("beat", help="Paced rare.sh beat, only if ~5 min passed since the last renewal; records the new expiry")
+    p_bt.add_argument("unit")
+    p_bt.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL")
+    p_bt.add_argument("--pnp-link", default="off", choices=["off", "on"])
+    p_bt.add_argument("--min-age-s", type=int, default=BEAT_AFTER_S, help="Skip unless this many seconds passed since the last renewal (default: 300)")
+    p_bt.add_argument("--force", action="store_true", help="Beat even if the lease was renewed recently")
+    p_bt.set_defaults(func=cmd_beat)
+
+    p_sh = sub.add_parser("show", help="rare.sh show <unit> (local, sends nothing)")
+    p_sh.add_argument("unit")
+    p_sh.set_defaults(func=cmd_show)
+
+    p_pp = sub.add_parser("paper", help="rare.sh paper <unit>: fetch a READ unit's paper from Europe PMC / NCBI PMC")
+    p_pp.add_argument("unit")
+    p_pp.set_defaults(func=cmd_paper)
+
+    p_lc = sub.add_parser("link-candidates", help="List pinned ids whose label or synonym equals a LINK unit's mention")
+    p_lc.add_argument("unit")
+    p_lc.set_defaults(func=cmd_link_candidates)
 
     p_cl = sub.add_parser("clean-orphans", help="Delete leftover .answer.json and .draft.json files for non-held units")
     p_cl.set_defaults(func=cmd_clean_orphans)
