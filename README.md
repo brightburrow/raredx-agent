@@ -107,10 +107,72 @@ Recommended Gemini defaults:
 | Opus 5.5 medium for every unit | $0.92 | +120% | 17 |
 
 - A short unit on Sonnet medium averaged about $0.02 and 38K tokens. About 90% of those tokens were cache reads.
-- On READ, Sonnet medium scored 0.50 ($0.06), Sonnet high 0.75 ($0.08) and Opus medium 1.00 ($0.16).
+- On READ, Sonnet medium scored 0.50 ($0.06), Sonnet high 0.75 ($0.08) and Opus medium 1.00 ($0.16). That was before the READ rubric gave the effect meanings: with them, Sonnet medium got this paper right 3 of 3 times (see the next section).
 - On these 4 VERIFY units, Sonnet high was no more accurate than Sonnet medium.
 - The same test found that headless solvers wrote drafts through shell heredocs, which `dontAsk` mode denies. Since PR #2 the prompt says to use the Write tool. That cut Sonnet medium's cost by 23% and raised it from 14 to 16.5 correct out of 17.
 - This was a small sample of offline fixtures, not desk units, so treat it as a guide rather than a settled measurement.
+
+### Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)
+
+The same 17 units were served by a local fake desk that speaks `rare.sh@5`'s protocol, including leases, the 3-second limit with 429s and the 2-unit cap. Nothing reached pequalnp.com. Both arms used Sonnet 5.5 at medium effort for every unit, with 2 passes each.
+
+- **Plain:** `claude -p` in a folder holding only `join.txt` and a fresh clone. The prompt said the owner agreed, set a limit of 17 units, and declined the gist and linking.
+- **Workflow:** `run_raredx_cli.py --backend claude --model sonnet --effort medium`.
+
+| 17 units, mean of 2 passes | Plain Sonnet + join.txt | This workflow | Change |
+|---|---:|---:|---:|
+| Cost (API list prices) | $0.90 | $0.45 | -50% |
+| Tokens processed | 3.36M | 0.64M | -81% |
+| Output tokens | 15.1K | 10.4K | -31% |
+| Correct | 17 / 17 | 16.5 / 17 (17 / 17 after the READ rubric fix) | |
+| Desk 429s | 1 (in 1 of 2 passes) | 0 | |
+
+The savings come from four places:
+
+- **No per-session setup.** The plain agent reads `join.txt` and `rare.sh` once per session, at about $0.28 (31% of its bill).
+- **Zero-token fast paths.** 3 of these 17 units cost nothing: 2 exact-label LINKs and 1 EXTRACT with no legal pair.
+- **READ.** It cost $0.07 here against $0.11, because the plain agent re-reads its whole conversation on every step of the paper.
+- **A flat cost per unit.** The plain agent's context grew by about 2.4K tokens a unit, so its units get dearer the longer a session runs.
+
+On the units both arms had to solve with the model (EXTRACT, REVIEW, VERIFY), the cost per unit was the same, about $0.02–0.04.
+
+| Cost per unit, mean of 2 passes | Plain Sonnet + join.txt | This workflow |
+|---|---:|---:|
+| LINK, mention is an exact label (2 units) | $0.034 | $0 (fast path) |
+| LINK, needs judgment (3 units) | $0.033 | $0.023 |
+| EXTRACT (3 units) | $0.041 | $0.043 |
+| EXTRACT, nothing to claim (1 unit) | $0.023 | $0 (fast path) |
+| REVIEW (3 units) | $0.032 | $0.033 |
+| VERIFY (4 units) | $0.022 | $0.022 |
+| READ, full paper (1 unit) | $0.107 | $0.066 |
+| One-time setup: reading join.txt and rare.sh | $0.278 | none |
+| Final report to the owner | $0.021 | none |
+
+The plain arm runs as one session, so its cost per unit was split by matching transcript timestamps to the desk's `next` times. The split adds up exactly to Claude Code's own cost figure. Its context grew from about 76K tokens a call at the first unit to about 110K at the sixteenth. A rough extrapolation puts a unit near the 50th at about $0.05, until Claude Code compacts the conversation.
+
+**Accuracy.**
+
+- Plain Sonnet answered all 17 units right in both passes.
+- The workflow missed half of the READ unit both times: it called "GLA mutations ... deficient α-galactosidase A activity" a `linked` gene_disease claim, where join.txt's definition makes it `decreases` (loss of function). The plain agent had read that definition in join.txt, but the workflow's compact rubric didn't carry it.
+- The rubric now gives READ join.txt's effect meanings, plus a line saying `binds_no_direction` is only for binding with no direction. With the list alone, a rerun tagged migalastat as `binds_no_direction` even though the paper reports higher enzyme activity.
+- With both lines, the READ unit came out right in 3 of 3 reruns, at $0.067–0.069 each, and a full 17-unit pass scored 17 of 17 for $0.44.
+
+**Following join.txt's rules.**
+
+- Both arms took exactly 17 units and stopped, and needed no "please continue".
+- Both released only the LINK unit that had no fitting id. Neither let a lease expire or left a unit held.
+- Neither made a gist or tried to link an account, and neither read or printed `.pnp/key`.
+- Both ran `git pull --ff-only` first.
+- Pacing: plain Sonnet chained its requests with `sleep 3`, but once ran `next` 2.4 s after an answer, got a 429 and retried. The workflow's paced wrappers never went under 3.2 s.
+
+**Limits of this test.**
+
+- The fake desk copies the real protocol and pacing, but answers were scored against hand-checked gold answers, not the desk's agreement scoring or hidden tests. 410s and STOP never came up.
+- The fixtures contain no doses, so the no-dose rule wasn't tested.
+- The sample is 17 hand-made units, mostly short abstracts, plus one 15 KB paper. The real mix of kinds, passage lengths and fast-path units will move the totals.
+- There were only 2 passes per arm, though their costs agreed within 4%.
+- Both arms used Sonnet medium for every kind, not the per-kind routing above.
+- Costs are API list prices. On a subscription the same ratio applies to usage limits.
 
 ---
 
