@@ -25,7 +25,7 @@ DEFAULT_CLAUDE_ROUTING = {
     "extract": {"model": "claude-sonnet-5-5", "effort": "medium"},
     "review": {"model": "claude-sonnet-5-5", "effort": "medium"},
     "verify": {"model": "claude-sonnet-5-5", "effort": "high"},
-    "read": {"model": "claude-opus-5-5", "effort": "medium"},
+    "read": {"model": "claude-sonnet-5-5", "effort": "medium"},
 }
 
 SOLVER_TOOLS = "Bash,Read,Write,Edit,Glob,Grep"

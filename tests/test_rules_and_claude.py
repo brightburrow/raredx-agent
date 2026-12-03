@@ -459,7 +459,7 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(run_raredx_cli.resolve_route(routing, "verify", "", "", effort_in_pnp=False),
                          ("claude-sonnet-5-5", "high", "claude-sonnet-5-5"))
         self.assertEqual(run_raredx_cli.resolve_route(routing, "read", "", "", effort_in_pnp=False),
-                         ("claude-opus-5-5", "medium", "claude-opus-5-5"))
+                         ("claude-sonnet-5-5", "medium", "claude-sonnet-5-5"))
         self.assertEqual(run_raredx_cli.resolve_route(routing, "extract", "opus", "high", effort_in_pnp=False),
                          ("claude-opus-5-5", "high", "claude-opus-5-5"))
 
