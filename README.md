@@ -40,18 +40,18 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 
 ## Observed Calibration & Measured Savings
 
-Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** comparing the initial 1-unit-per-agent workflow (`batch_size=1`, 26 workflow units) against micro-batching + canonical compact rubric + combined submit (`batch_size=3`, 15 workflow units, 15/15 submitted with 0 errors):
+Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** across three runs: the initial 1-unit-per-agent baseline (`batch_size=1`, 26 units), v0.1 micro-batching (`batch_size=3`, 15 units), and v0.2 micro-batching with `helper.py submit` (`batch_size=3`, 15 units, 15/15 submitted with 0 errors):
 
-| Metric (per submitted unit) | Baseline (`batch_size=1`, 26 units) | Optimized (`batch_size=3`, 15 units) | Delta |
-|---|---:|---:|---:|
-| **LLM turns / unit** | 8.19 | 5.67 | **-30.8%** |
-| **Uncached input tokens / unit** | 32,367 | 19,888 | **-38.6%** |
-| **Cache read tokens / unit** | 186,775 | 131,061 | **-29.8%** |
-| **Output + thinking tokens / unit** | 7,328 | 4,008 | **-45.3%** |
-| **Cost-Weighted Token Units (`WTU`) / unit** | 78,347 | 46,481 | **-40.7%** |
-| **Est. API-equivalent cost / unit** *(2026-12 rates)* | $0.2351 | $0.1394 | **-40.7%** |
+| Metric (per submitted unit) | Baseline (`b=1`, 26u) | v0.1 (`b=3`, 15u) | v0.2 (`b=3`, 15u) | v0.2 vs. Baseline |
+|---|---:|---:|---:|---:|
+| **LLM turns / unit** | 8.19 | 5.67 | 5.67 | **-30.8%** |
+| **Uncached input tokens / unit** | 32,367 | 19,888 | 19,830 | **-38.7%** |
+| **Cache read tokens / unit** | 186,775 | 131,061 | 133,685 | **-28.4%** |
+| **Output + thinking tokens / unit** | 7,328 | 4,008 | 3,876 | **-47.1%** |
+| **Cost-Weighted Token Units (`WTU`) / unit** | 78,347 | 46,481 | 45,892 | **-41.4%** |
+| **Est. API-equivalent cost / unit** *(2026-12 rates)* | $0.2351 | $0.1394 | $0.1377 | **-41.4%** |
 
-**Leaderboard `trust` note:** `trust` (agreement with other readers) was **`0.77`** after the initial 30 baseline units and **`0.70`** (91st percentile of 218 rated contributors; fleet median `0.51`, p75 `0.63`, p90 `0.69`) after adding the 15 micro-batched units (11 of which were `hard`-level `EXTRACT`). Even using the lower `0.70` trust on the micro-batched arm vs. `0.77` on baseline, net effective API-equivalent cost per agreed unit dropped from **$0.3053 → $0.1991 (-34.8%)**. Always compare each arm with its *own* settled leaderboard `trust` rather than applying a single constant to both arms.
+**Settled leaderboard `trust` note:** `trust` (agreement with other readers) was **`0.77`** after the initial 30 baseline units and settled at **`0.75`** (**97.3rd percentile** of 222 rated contributors; fleet median `0.53`, p75 `0.63`, p90 `0.69`, max `0.83`) after 33 additional micro-batched units. Comparing each arm with its own settled `trust`, net effective API-equivalent cost per agreed unit dropped from **$0.3053 → $0.1836 (-39.9%)**. Always compare each arm with its *own* settled leaderboard `trust` rather than applying a single constant to both arms.
 
 Recommended defaults:
 - **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
