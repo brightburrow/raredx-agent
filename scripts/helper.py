@@ -358,28 +358,43 @@ def unit_meta(uid: str) -> tuple:
     return str((d.get("gap") or {}).get("kind") or "unknown"), str(terms.get("level") or ""), terms.get("points") or 0
 
 
-def cmd_lookup(args: argparse.Namespace) -> int:
-    if args.for_kind:
-        prefixes = PREFIXES_BY_KIND[args.for_kind]
-    elif args.prefix:
-        prefixes = [args.prefix.upper()]
-    else:
-        print("Error: specify either a PREFIX (e.g. UNIPROT) or --for <drug|drug_read|target|disease|phenotype>", file=sys.stderr)
-        return 2
+# Words that papers and ontology labels use interchangeably. Used ONLY for the approximate tier: a hit found
+# this way is printed with "approximate": true, and the model must still decide that it names the same thing.
+APPROX_EQUIV = {
+    "cancer": "carcinoma", "carcinomas": "carcinoma", "cancers": "carcinoma",
+    "tumor": "neoplasm", "tumour": "neoplasm", "tumors": "neoplasm", "tumours": "neoplasm", "neoplasms": "neoplasm",
+    "disorder": "disease", "disorders": "disease", "diseases": "disease",
+    "syndromes": "syndrome", "deficiencies": "deficiency",
+    "receptors": "receptor", "proteins": "protein", "kinases": "kinase",
+}
+APPROX_STOP = {"of", "the", "and", "in", "a", "an", "type", "to", "with", "for", "by", "on"}
+APPROX_NOTE = ("APPROXIMATE: not an exact name. Use one ONLY if it names exactly what the paper names, "
+               "not something broader or narrower; otherwise leave the claim out.")
+NONE_NOTE = ("NONE: nothing exact or close in the pinned tables. A claim that needs this id cannot be answered: "
+             "leave it out. At most one retry with another common name (gene symbol, protein name).")
 
-    query_raw = args.query.strip()
+_TABLE_CACHE: dict = {}
+
+
+def _table(prefix: str) -> list:
+    if prefix not in _TABLE_CACHE:
+        _TABLE_CACHE[prefix] = load_table(prefix)
+    return _TABLE_CACHE[prefix]
+
+
+def _approx_tokens(norm: str) -> list:
+    return [APPROX_EQUIV.get(t, t) for t in norm.split() if t not in APPROX_STOP]
+
+
+def lookup_exactish(prefixes: list, query_raw: str, include_obsolete: bool = False) -> list:
+    """The original tiers (0-8): id, exact label/synonym, prefix, all-tokens, substring."""
     query_upper = query_raw.upper()
     query_norm = norm_text(query_raw)
     query_tokens = set(query_norm.split())
-    if not query_norm and not query_raw:
-        print("Error: empty query", file=sys.stderr)
-        return 2
-
     hits = []
     for prefix in prefixes:
-        rows = load_table(prefix)
-        for row in rows:
-            if row.get("obsolete") and not args.include_obsolete:
+        for row in _table(prefix):
+            if row.get("obsolete") and not include_obsolete:
                 continue
             rid = row["id"]
             local_id = rid.split(":", 1)[1] if ":" in rid else rid
@@ -429,22 +444,98 @@ def cmd_lookup(args: argparse.Namespace) -> int:
 
             if score is not None:
                 hits.append((score, len(label), rid, label, matched, match_type, bool(row.get("obsolete"))))
-
     hits.sort(key=lambda x: (x[0], x[1], x[2]))
-    for h in hits[: args.limit]:
-        out = {
-            "id": h[2],
-            "label": h[3],
-            "matched": h[4],
-            "match_type": h[5],
-        }
+    return hits
+
+
+def lookup_approx(prefixes: list, query_raw: str, include_obsolete: bool = False) -> list:
+    """Approximate tiers, tried only when the exact-ish tiers find nothing:
+    9  same words once interchangeable terms are equated (cancer/carcinoma, tumor/neoplasm, disorder/disease)
+    10 near-identical spelling (difflib ratio >= 0.88)
+    Partial word overlap is deliberately not offered: it suggests related but different entities (HSP90B1 for
+    HSP90AA1), which would cost accuracy."""
+    import difflib
+    qn = norm_text(query_raw)
+    if len(qn) < 3:
+        return []
+    qtok = _approx_tokens(qn)
+    qset = set(qtok)
+    hits = []
+    for prefix in prefixes:
+        for row in _table(prefix):
+            if row.get("obsolete") and not include_obsolete:
+                continue
+            label = row.get("label") or ""
+            best = None
+            for name in [label] + list(row.get("synonyms") or []):
+                nn = norm_text(name)
+                if not nn:
+                    continue
+                ntok = _approx_tokens(nn)
+                cand = None
+                if qtok and ntok == qtok or (qset and set(ntok) == qset):
+                    cand = (9, 1.0, "approx_variant")
+                else:
+                    sm = difflib.SequenceMatcher(None, qn, nn)
+                    if sm.real_quick_ratio() >= 0.88 and sm.quick_ratio() >= 0.88:
+                        r = sm.ratio()
+                        if r >= 0.88:
+                            cand = (10, r, "approx_spelling")
+                if cand and (best is None or (cand[0], -cand[1]) < (best[0][0], -best[0][1])):
+                    best = (cand, name)
+            if best:
+                (score, sim, mtype), name = best
+                hits.append((score, -sim, len(label), row["id"], label, name, mtype, bool(row.get("obsolete"))))
+    hits.sort()
+    return [(h[0], h[2], h[3], h[4], h[5], h[6], h[7]) for h in hits]
+
+
+def _print_hits(hits: list, limit: int, approximate: bool) -> None:
+    for h in hits[:limit]:
+        out = {"id": h[2], "label": h[3], "matched": h[4], "match_type": h[5]}
+        if approximate:
+            out["approximate"] = True
         if h[6]:
             out["obsolete"] = True
         print(json.dumps(out, ensure_ascii=False))
-    if not hits:
-        print(f"No matches in {prefixes} for {query_raw!r}", file=sys.stderr)
-        return 1
-    return 0
+
+
+def cmd_lookup(args: argparse.Namespace) -> int:
+    if args.for_kind:
+        prefixes = PREFIXES_BY_KIND[args.for_kind]
+        if args.prefix:  # with --for, the first positional is a query, not a prefix
+            args.query = [args.prefix] + list(args.query or [])
+    elif args.prefix:
+        prefixes = [args.prefix.upper()]
+    else:
+        print("Error: specify either a PREFIX (e.g. UNIPROT) or --for <drug|drug_read|target|disease|phenotype>", file=sys.stderr)
+        return 2
+    queries = [q.strip() for q in (args.query or []) if q and q.strip()]
+    if not queries:
+        print("Error: empty query", file=sys.stderr)
+        return 2
+    many = len(queries) > 1
+    found_all = True
+    for q in queries:
+        if many:
+            print(f"== {q}")
+        hits = lookup_exactish(prefixes, q, args.include_obsolete)
+        if hits:
+            _print_hits(hits, args.limit, approximate=False)
+            continue
+        approx = [] if args.exact else lookup_approx(prefixes, q, args.include_obsolete)
+        if approx:
+            print(APPROX_NOTE)
+            _print_hits(approx, min(args.limit, 5), approximate=True)
+            continue
+        found_all = False
+        if many:
+            print(NONE_NOTE)
+        else:
+            print(f"No matches in {prefixes} for {q!r}", file=sys.stderr)
+            print(NONE_NOTE, file=sys.stderr)
+    # Several names in one call: exit 0 so one miss does not read as a failed command; each miss says NONE.
+    return 0 if (many or found_all) else 1
 
 
 def is_trivially_empty_extract(gap: dict) -> tuple:
@@ -1436,13 +1527,14 @@ def cmd_stats(_args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Rare Diseases Map (raredx) deterministic helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_lu = sub.add_parser("lookup", help="Search pinned ontology JSONL tables")
     p_lu.add_argument("prefix", nargs="?", help="Ontology prefix (MONDO, ORPHA, CHEMBL, UNII, RXCUI, UNIPROT, HP)")
-    p_lu.add_argument("query", help="Term, synonym, or ID to search")
+    p_lu.add_argument("query", nargs="+", help="One or more terms, synonyms or IDs (quote each); several print one '== <term>' block each")
+    p_lu.add_argument("--exact", action="store_true", help="Skip the approximate tier")
     p_lu.add_argument("--for", dest="for_kind", choices=sorted(PREFIXES_BY_KIND.keys()), help="Search all prefixes for an entity kind")
     p_lu.add_argument("--limit", type=int, default=8, help="Max matches to print (default: 8)")
     p_lu.add_argument("--include-obsolete", action="store_true", help="Include obsolete terms")
@@ -1537,8 +1629,11 @@ def main() -> int:
 
     p_st = sub.add_parser("stats", help="Show persistent run summary")
     p_st.set_defaults(func=cmd_stats)
+    return parser
 
-    args = parser.parse_args()
+
+def main() -> int:
+    args = build_parser().parse_args()
     return args.func(args)
 
 

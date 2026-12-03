@@ -73,6 +73,10 @@ python3 scripts/helper.py lookup --for drug "imatinib"
 python3 scripts/helper.py lookup UNIPROT "P10721"
 ```
 
+- Look up every name of one kind in **one call**: `python3 scripts/helper.py lookup --for target "HDAC3" "SIRT1" "KAT6A"` prints one `== <name>` block each.
+- `NONE` means the pinned tables hold nothing exact or close: leave out the claim that needs it (one retry with another common name at most).
+- Hits marked `"approximate": true` (cancer/carcinoma, tumor/neoplasm, disorder/disease, near-identical spelling) are suggestions: use one only when it names exactly what the text names, never a broader or narrower term.
+
 - For `EXTRACT` units, **never** look up external IDs: use **only** the IDs explicitly listed in the unit's `MENTIONS` block (first ID preferred).
 - For `LINK` units, start with `python3 scripts/helper.py link-candidates <unit>`: the verifier accepts an id only when the mention is its label or one of its listed synonyms (case, spacing and punctuation aside), and only a current id of a prefix the EXPECT kind allows. `build-answer` enforces this. If no candidate fits, release with `other`; a `pathway` mention takes no answer yet.
 

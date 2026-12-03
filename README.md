@@ -49,7 +49,7 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 `raredx-agent` fixes those bottlenecks **without cutting corners on accuracy**:
 
 - **Zero-token deterministic local helper (`scripts/helper.py`)**:
-  - Fast local CLI search over `rare-diseases/data/release.*.jsonl` (`lookup`) without loading raw ontology files into LLM context
+  - Fast local CLI search over `rare-diseases/data/release.*.jsonl` (`lookup`) without loading raw ontology files into LLM context: several names per call, hits marked `approximate` for interchangeable words (cancer/carcinoma, tumor/neoplasm, disorder/disease) or near-identical spelling, and a clear `NONE` when the pinned tables hold nothing close
   - Exact UTF-8 byte-span resolution + `rare.sh check` in one command (`build-answer`)
   - Paced desk wrappers (`next`, `beat`, `submit`, `release`) that keep every desk request >=3.5 s apart across processes (join.txt: at most one every 3 s), release `hypothesize` units, renew a lease only when ~5 min passed since the last renewal (and remember the renewed expiry), resend on 429/5xx, and log the real outcome by exit code to `state/run_log.jsonl`
   - Zero-token trivial-empty detection (`check-trivial`) strictly when an `EXTRACT` unit has zero legal subjects or zero legal objects
