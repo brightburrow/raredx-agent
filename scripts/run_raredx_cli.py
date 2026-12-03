@@ -171,7 +171,10 @@ def solve_prompt(uid: str, kind: str, level: str, pnp_model: str, rubric_inline:
     if rubric_inline:
         lines += ["", rubric_inline, ""]
     lines += [
-        "Use `python3 scripts/helper.py lookup ...` for ontology ids (never open raw `release.*.jsonl`).",
+        "Use `python3 scripts/helper.py lookup --for <drug_read|target|disease> \"name 1\" \"name 2\" ...` for ontology ids, "
+        "with ALL the names of one kind in ONE call (never open raw `release.*.jsonl`). A NONE result means the id is not "
+        "in the pinned tables: leave that claim out instead of trying many spellings. An `approximate` hit counts only "
+        "when it names exactly what the text names (not broader or narrower).",
         "Consult `.agents/skills/raredx-worker/references/unit-schemas.md` only for an unfamiliar schema edge case.",
         f"Before each step, if about 5 minutes have passed, run `python3 scripts/helper.py beat {uid} --model {pnp_model}` "
         "(it does nothing when the lease is fresh).",
