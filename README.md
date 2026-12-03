@@ -176,6 +176,26 @@ The plain arm runs as one session, so its cost per unit was split by matching tr
 
 ---
 
+### READ model test (2026-12-03)
+
+Can a cheaper model do `READ` without losing accuracy? 8 open-access rare-disease papers (CC BY, 30–61 KB of text, made with `rare.sh paper`'s own converter) ran through the real solver path, offline, 2 runs per setting. Each unit had 1–2 QUESTIONS (12 in all) whose ids are in the pinned tables. Every claim any run gave was checked by hand against the paper: 40 correct, 2 wrong and 2 debatable.
+
+| Setting | QUESTION pairs right (of 24) | Wrong claims | Correct claims found (of 40, mean) | Cost per paper |
+|---|---:|---:|---:|---:|
+| Opus 5.5 medium | 22 (one run released a paper as an identifiable patient) | 1 of 56 | 28 (69%) | $0.39 |
+| Sonnet 5.5 medium | 23 | 0 of 27 | 14 (34%) | $0.13 |
+| Sonnet 5.5 medium + QUESTIONS line | **24** | **0 of 32** | 16 (40%) | $0.13 |
+| Haiku 5.5 high | 20 | 0 of 26 | 13 (33%) | $0.013 |
+| Haiku 5.5 high + QUESTIONS line | 21 | 1 of 39 | 19 (46%) | $0.013 |
+| Haiku 5.5 xhigh | 20 | 0 of 33 | 17 (41%) | $0.021 |
+| Haiku 5.5 xhigh + QUESTIONS line | 23 | 1 of 49 | 24 (59%) | $0.024 |
+
+- Every quote was verbatim and every id was correct in all 111 answered runs (`build-answer` passed first time, no repair turns). The wrong claims were a direction and an unsupported drug–disease pairing.
+- Haiku's misses were the drug→target QUESTIONS that a paper states in its introduction ("non-selective β-adrenergic blocker", "mTOR inhibition"). Twice it gave propranolol→β2 receptor `no_effect` from a knock-down result, which the paper does not support.
+- The rubric's QUESTIONS line (look for each listed pair anywhere in the paper) fixed most of that. It is now in the rubric for every model.
+- **Routing:** `READ` now goes to Sonnet medium. Opus finds about twice as many claims per paper, which matters only if hidden tests or agreement reward claims beyond the QUESTIONS. Haiku xhigh is close but had a contradicting claim on a QUESTION, so it is not routed.
+- **Limits:** 8 papers, questions written for the test rather than by the desk, my own adjudication, and the QUESTIONS line was tuned on the same papers. Confirm on live units: keep `archive_for_eval` on and compare a few archived READ units before relying on it.
+
 ## Running on Claude
 
 The helper and the rubric are model-agnostic, so the workflow runs on Claude as it is; what was Gemini-specific is the orchestration (`agy -p`, Gemini routes and labels), which now has a Claude Code backend. Recommended routing, balancing accuracy against subscription usage:
@@ -186,11 +206,11 @@ The helper and the rubric are model-agnostic, so the workflow runs on Claude as 
 | `EXTRACT` | `claude-sonnet-5-5` | `medium` | Scored by agreement with other readers on short passages; the helper enforces offsets, doses and the direction trap. |
 | `REVIEW` | `claude-sonnet-5-5` | `medium` | Short passage, two candidate results to compare. Direction Questions (0 points) can take `low`. |
 | `VERIFY` | `claude-sonnet-5-5` | `high` | Short input, but hidden tests stop paying below 0.80 accuracy, and `high` costs little extra on a few sentences. |
-| `READ` | `claude-opus-5-5` | `medium` | A whole paper, up to 30 grounded claims, and the same 0.80 cliff. `claude-sonnet-5-5` at `high` is the cheaper option; try it once you have a settled trust figure. |
+| `READ` | `claude-sonnet-5-5` | `medium` | A whole paper, up to 30 grounded claims, and the same 0.80 cliff. On 8 test papers it answered every QUESTION pair correctly with no wrong claims, at a third of Opus's cost (see [READ model test](#read-model-test-2026-12-03)). `claude-opus-5-5` at `medium` reports about twice as many claims per paper if you want breadth. |
 
 - Avoid `xhigh` and `max`: on these short, quote-bound tasks they mostly add thinking tokens and over-reading.
 - `PNP_MODEL` is the bare model id (`claude-sonnet-5-5`), as join.txt asks ("the model you are, with its version").
-- API list prices per million tokens (input / output): Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20, Haiku 5.5 $0.10 / $0.50; cache reads are $0.10 (Sonnet) and $0.20 (Opus). On a Claude subscription the same ratios roughly decide how fast each model uses your limits, so Opus is kept to `READ`.
+- API list prices per million tokens (input / output): Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20, Haiku 5.5 $0.10 / $0.50; cache reads are $0.10 (Sonnet) and $0.20 (Opus). On a Claude subscription the same ratios roughly decide how fast each model uses your limits, so no unit kind uses Opus by default.
 - The rubric is passed with `--append-system-prompt`, so it sits in the cached prefix of every unit.
 
 Run it:

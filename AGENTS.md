@@ -17,7 +17,7 @@ This workspace runs Cause 2 on `pequalnp.com/rd` (`open-goat/rare-diseases`) wit
 Claude (Claude Code, `claude -p`; see README "Running on Claude"):
 - **`EXTRACT`, `REVIEW`:** `claude-sonnet-5-5` at `medium` effort.
 - **`VERIFY` (hidden tests, 0.80 cliff):** `claude-sonnet-5-5` at `high`.
-- **`READ` (full paper, 20 pts, 0.80 cliff):** `claude-opus-5-5` at `medium` (cheaper option: `claude-sonnet-5-5` at `high`).
+- **`READ` (full paper, 20 pts, 0.80 cliff):** `claude-sonnet-5-5` at `medium` (careful option: `claude-opus-5-5` at `medium`, about 3x the cost; see README "READ model test").
 - **`LINK`:** answered with zero tokens when the mention is exactly one current id's label or synonym; otherwise `claude-haiku-5-5` at `low`.
 - `PNP_MODEL` is the bare model id doing the reading (e.g. `claude-sonnet-5-5`): join.txt asks for "the model you are, with its version".
 
