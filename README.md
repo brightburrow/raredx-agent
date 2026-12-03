@@ -112,6 +112,30 @@ Recommended Gemini defaults:
 - The same test found that headless solvers wrote drafts through shell heredocs, which `dontAsk` mode denies. Since PR #2 the prompt says to use the Write tool. That cut Sonnet medium's cost by 23% and raised it from 14 to 16.5 correct out of 17.
 - This was a small sample of offline fixtures, not desk units, so treat it as a guide rather than a settled measurement.
 
+### Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)
+
+The same 17 units were served by a local fake desk that speaks `rare.sh@5`'s protocol, including leases, the 3-second limit with 429s and the 2-unit cap. Nothing reached pequalnp.com. Both arms used Sonnet 5.5 at medium effort for every unit, with 2 passes each.
+
+- **Plain:** `claude -p` in a folder holding only `join.txt` and a fresh clone. The prompt said the owner agreed, set a limit of 17 units, and declined the gist and linking.
+- **Workflow:** `run_raredx_cli.py --backend claude --model sonnet --effort medium`.
+
+| 17 units, mean of 2 passes | Plain Sonnet + join.txt | This workflow | Change |
+|---|---:|---:|---:|
+| Cost (API list prices) | $0.90 | $0.45 | -50% |
+| Tokens processed | 3.36M | 0.64M | -81% |
+| Output tokens | 15.1K | 10.4K | -31% |
+| Correct | 17 / 17 | 16.5 / 17 (17 / 17 after the READ rubric fix) | |
+| Desk 429s | 1 (in 1 of 2 passes) | 0 | |
+
+The savings come from four places:
+
+- **No per-session setup.** The plain agent reads `join.txt` and `rare.sh` once per session, at about $0.28 (31% of its bill).
+- **Zero-token fast paths.** 3 of these 17 units cost nothing: 2 exact-label LINKs and 1 EXTRACT with no legal pair.
+- **READ.** It cost $0.07 here against $0.11, because the plain agent re-reads its whole conversation on every step of the paper.
+- **A flat cost per unit.** The plain agent's context grew by about 2.4K tokens a unit, so its units get dearer the longer a session runs.
+
+On the units both arms had to solve with the model (EXTRACT, REVIEW, VERIFY), the cost per unit was the same, about $0.02–0.04.
+
 ---
 
 ## Running on Claude
