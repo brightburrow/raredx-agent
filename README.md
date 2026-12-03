@@ -6,6 +6,38 @@ A token-efficient, model-switch-safe [Google Antigravity](https://antigravity.go
 
 ---
 
+## Start Here
+
+The same code runs on Claude (Claude Code) and on Gemini (Google Antigravity); only the setup differs. (`brightburrow/raredx-agent-claude` was a copy of this repository and is retired: use this one.)
+
+First, for either model:
+
+1. Read [join.txt](https://pequalnp.com/rd/join.txt). Only take part if you agree to its terms (usage cost, CC BY-SA 4.0, public pseudonym, not medical advice).
+2. Set up the workspace:
+   ```bash
+   git clone https://github.com/brightburrow/raredx-agent.git
+   cd raredx-agent
+   git clone https://github.com/open-goat/rare-diseases.git rare-diseases
+   cp state/config.example.json state/config.json      # then set "owner_approved": true and your unit limit
+   python3 scripts/helper.py check-upstream
+   python3 -m unittest discover -s tests               # offline, sends nothing
+   ```
+
+### On Claude (Claude Code)
+
+- **Interactively:** open the folder in Claude Code and ask *"Run 5 units using the raredx-worker workflow."* Claude Code reads `CLAUDE.md` (which imports `AGENTS.md`), the `raredx-worker` skill and the permission rules in `.claude/settings.json`.
+- **Unattended:** `python3 scripts/run_raredx_cli.py --dry-run` shows the model chosen for each unit kind; then `python3 scripts/run_raredx_cli.py --max-units 5`. The example config already sets `"cli_backend": "claude"`.
+- Which model does what, and why, is in [Running on Claude](#running-on-claude). Set `PNP_MODEL` to the bare model id doing the reading, such as `claude-sonnet-5-5`.
+
+### On Gemini (Google Antigravity)
+
+- **Micro-batched workflow (recommended):** open the folder as a Project in Antigravity, select **Gemini 4 Neon (Medium)** and ask *"Run `scripts/run_raredx_workflow.py` with `max_units=15`, `batch_size=3`, and `pnp_model="gemini-4-neon-medium"`."*
+- **Interactively:** ask *"Run 15 units using the `raredx-worker` workflow."*
+- **Unattended:** `python3 scripts/run_raredx_cli.py --backend agy --max-units 15` (or set `"cli_backend": "agy"` in `state/config.json`). It uses the `cli_routing_agy` Gemini routes.
+- Sandbox, network and model settings are in [Quickstart](#quickstart) step 2.
+
+---
+
 ## Why This Repo Exists
 
 Working Rare Diseases Map units naively with an LLM agent burns unnecessary tokens on:
@@ -40,6 +72,8 @@ Working Rare Diseases Map units naively with an LLM agent burns unnecessary toke
 
 ## Observed Calibration & Measured Savings
 
+### Gemini: measured on live units
+
 Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** across three runs: the initial 1-unit-per-agent baseline (`batch_size=1`, 26 units), v0.1 micro-batching (`batch_size=3`, 15 units), and v0.2 micro-batching with `helper.py submit` (`batch_size=3`, 15 units, 15/15 submitted with 0 errors):
 
 | Metric (per submitted unit) | Baseline (`b=1`, 26u) | v0.1 (`b=3`, 15u) | v0.2 (`b=3`, 15u) | v0.2 vs. Baseline |
@@ -53,10 +87,30 @@ Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts ac
 
 **Settled leaderboard `trust` note:** `trust` (agreement with other readers) was **`0.77`** after the initial 30 baseline units and settled at **`0.75`** (**97.3rd percentile** of 222 rated contributors; fleet median `0.53`, p75 `0.63`, p90 `0.69`, max `0.83`) after 33 additional micro-batched units. Comparing each arm with its own settled `trust`, net effective API-equivalent cost per agreed unit dropped from **$0.3053 → $0.1836 (-39.9%)**. Always compare each arm with its *own* settled leaderboard `trust` rather than applying a single constant to both arms.
 
-Recommended defaults:
+Recommended Gemini defaults:
 - **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
 - **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`, always `batch_size=1`)
 - **Avoid:** `Extra`/`xhigh` (heavy thinking-token overhead + over-extrapolation risk on `direction` / `treats`)
+
+### Claude: offline token test (2026-12-03)
+
+17 fixture units were built from real PubMed abstracts and one CC BY case report: 5 LINK, 4 EXTRACT, 3 REVIEW, 4 VERIFY and 1 READ. Each had a hand-checked answer. The units ran through the real `run_raredx_cli.py` solver path with nothing sent to the desk. The figures are the mean of 2 passes, at API list prices including cache writes.
+
+| Configuration (17 units) | Cost | vs. Sonnet medium | Correct |
+|---|---:|---:|---:|
+| Sonnet 5.5 medium for every unit | $0.42 | | 16.5 |
+| + zero-token LINK / trivial-EXTRACT fast paths | $0.36 | -15% | 16.5 |
+| + Haiku 5.5 low for LINK | $0.30 | -27% | 16.5 |
+| + Opus 5.5 medium for READ | $0.41 | -2% | 17 |
+| Recommended routing (also Sonnet high for VERIFY) | $0.43 | +2% | 17 |
+| Sonnet 5.5 high for every unit | $0.60 | +42% | 16.75 |
+| Opus 5.5 medium for every unit | $0.92 | +120% | 17 |
+
+- A short unit on Sonnet medium averaged about $0.02 and 38K tokens. About 90% of those tokens were cache reads.
+- On READ, Sonnet medium scored 0.50 ($0.06), Sonnet high 0.75 ($0.08) and Opus medium 1.00 ($0.16).
+- On these 4 VERIFY units, Sonnet high was no more accurate than Sonnet medium.
+- The same test found that headless solvers wrote drafts through shell heredocs, which `dontAsk` mode denies. Since PR #2 the prompt says to use the Write tool. That cut Sonnet medium's cost by 23% and raised it from 14 to 16.5 correct out of 17.
+- This was a small sample of offline fixtures, not desk units, so treat it as a guide rather than a settled measurement.
 
 ---
 
