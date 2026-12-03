@@ -257,6 +257,21 @@ cd rare-diseases && tools/rare.sh claim      # link your key to a GitHub handle 
 
 ---
 
+## Dashboard (`scripts/dashboard.py`)
+
+A small local web page to start and stop the headless runner, follow its log, and see every unit in `state/run_log.jsonl` with its tokens and cost. Standard library only:
+
+```bash
+python3 scripts/dashboard.py --open        # http://127.0.0.1:8765
+```
+
+- **Start** picks the number of units, kind, level, and optionally one model and effort for all kinds (default: the per-kind routing in `state/config.json`). It launches `scripts/run_raredx_cli.py`, so the runner's own rules still apply: owner approval, the shared ≥3.5 s desk pacing, one unit in hand at a time, STOP / 410 handling. The dashboard never sends a desk request of its own, and it refuses to start while another runner is going, including one started from a terminal.
+- **Stop after this unit** writes `state/stop_requested`; the runner finishes the unit in hand and ends. `touch state/stop_requested` does the same from a terminal.
+- **Stop now** ends the runner and its model call, then hands back any held unit through the paced `helper.py release`, so no lease is left to run out.
+- **Cost** is Claude Code's own figure at API list prices. On a subscription it shows how fast a run uses the plan's limits, not money spent.
+- It listens on 127.0.0.1 only, refuses other Host and Origin headers, and serves no files besides its page and the runner logs it wrote (`state/dashboard/`, gitignored). Quitting the dashboard leaves a running batch going; the next start picks it up again.
+- If `claude` is not on the dashboard's `PATH` (for example when it is started from a launcher), a link at `state/bin/claude` is used.
+
 ## Measuring Token Savings & Offline Replay (`scripts/benchmark.py`)
 
 Because cached input tokens cost ~5% of uncached input tokens while output/thinking tokens cost ~5× uncached input tokens, raw total token counts are misleading. Measure **WTU** (Cost-Weighted Token Units) from your host terminal:

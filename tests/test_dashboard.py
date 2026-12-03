@@ -1,0 +1,155 @@
+import http.client
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+import dashboard  # noqa: E402
+import run_raredx_cli  # noqa: E402
+
+ROWS = [
+    {"at": "2026-12-03T04:39:32Z", "unit": "U-1", "kind": "read", "level": "hard", "points": 10,
+     "model": "claude-opus-5-5", "action": "submitted", "reason": "",
+     "usage": {"input_tokens": 100, "cache_read_tokens": 1000, "output_tokens": 50, "total_tokens": 1150,
+               "cost_usd": 0.40, "num_turns": 9}},
+    {"at": "2026-12-03T04:40:00Z", "unit": "U-2", "kind": "link", "level": "warmup", "points": 1,
+     "model": "claude-haiku-5-5", "action": "submitted", "reason": "link_fast_label"},
+    {"at": "2026-12-03T04:41:00Z", "unit": "U-3", "kind": "read", "level": "hard", "points": 10,
+     "model": "claude-opus-5-5", "action": "released", "reason": "ERROR:limit",
+     "usage": {"input_tokens": 10, "cache_read_tokens": 0, "output_tokens": 5, "cost_usd": 0.10}},
+]
+
+
+class TestSummary(unittest.TestCase):
+    def test_unit_rows_newest_first_and_flat(self):
+        rows = dashboard.unit_rows(ROWS)
+        self.assertEqual([r["unit"] for r in rows], ["U-3", "U-2", "U-1"])
+        self.assertEqual(rows[0]["total_tokens"], 15)  # computed when total_tokens is absent
+        self.assertIsNone(rows[1]["cost_usd"])          # no usage: no cost, not $0
+        self.assertEqual(rows[2]["turns"], 9)
+
+    def test_summarize(self):
+        s = dashboard.summarize(ROWS)
+        self.assertEqual(s["submitted"], 2)
+        self.assertEqual(s["released"], 1)
+        self.assertAlmostEqual(s["cost_usd"], 0.5)
+        self.assertAlmostEqual(s["cost_per_submitted_usd"], 0.25)
+        self.assertEqual(s["tokens"], 1165)
+        self.assertEqual(s["by_kind"]["read"], {"units": 2, "submitted": 1, "cost_usd": 0.5, "tokens": 1165})
+        self.assertEqual(s["points_sent"], 11)
+
+    def test_read_run_log_skips_bad_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "run_log.jsonl")
+            with open(p, "w") as f:
+                f.write(json.dumps(ROWS[0]) + "\nnot json\n\n[1]\n")
+            self.assertEqual(len(dashboard.read_run_log(p)), 1)
+
+
+class TestBuildCommand(unittest.TestCase):
+    def test_defaults_to_config_cap(self):
+        cmd = dashboard.build_command({}, 5)
+        self.assertEqual(cmd[3:], ["--max-units", "5"])
+
+    def test_all_options(self):
+        cmd = dashboard.build_command({"max_units": "3", "kind": "read", "level": "hard", "model": "sonnet",
+                                       "effort": "high", "archive": True}, 5)
+        self.assertEqual(cmd[3:], ["--max-units", "3", "--kind", "read", "--level", "hard", "--model", "sonnet",
+                                   "--effort", "high", "--archive", "--archive-tag", "dashboard"])
+
+    def test_rejects_bad_input(self):
+        for bad in ({"max_units": 0}, {"max_units": 51}, {"max_units": "x"}, {"kind": "hypothesize"},
+                    {"model": "opus; rm -rf /"}, {"effort": "max"}, {"level": "--allow-upstream-drift"}):
+            with self.assertRaises(ValueError, msg=bad):
+                dashboard.build_command(bad, 5)
+
+
+class TestReadLog(unittest.TestCase):
+    def test_only_files_under_runs_dir(self):
+        self.assertEqual(dashboard.read_log("../../rare-diseases/.pnp/key", 0)["text"], "")
+        self.assertEqual(dashboard.read_log("state/config.json", 0)["text"], "")
+
+
+class TestStopFile(unittest.TestCase):
+    def test_stop_requested_consumes_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "stop_requested")
+            self.assertFalse(run_raredx_cli.stop_requested(p))
+            open(p, "w").close()
+            self.assertTrue(run_raredx_cli.stop_requested(p))
+            self.assertFalse(os.path.exists(p))
+
+
+class TestHttpGuards(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.saved = (dashboard.RUN_LOG, dashboard.RUNS_INDEX, dashboard.RUNS_DIR)
+        dashboard.RUN_LOG = os.path.join(cls.tmp.name, "run_log.jsonl")
+        dashboard.RUNS_INDEX = os.path.join(cls.tmp.name, "runs.json")
+        dashboard.RUNS_DIR = os.path.join(cls.tmp.name, "runs")
+        with open(dashboard.RUN_LOG, "w") as f:
+            for r in ROWS:
+                f.write(json.dumps(r) + "\n")
+        dashboard.Handler.runner = dashboard.Runner()
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
+        cls.port = cls.httpd.server_address[1]
+        dashboard.Handler.port = cls.port
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        dashboard.RUN_LOG, dashboard.RUNS_INDEX, dashboard.RUNS_DIR = cls.saved
+        cls.tmp.cleanup()
+
+    def req(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": f"127.0.0.1:{self.port}"}
+        h.update(headers or {})
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, data
+
+    def test_units_endpoint(self):
+        status, data = self.req("GET", "/api/units")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["summary"]["submitted"], 2)
+
+    def test_page_served(self):
+        status, data = self.req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<title>raredx Runner</title>", data)
+
+    def test_foreign_host_refused(self):
+        status, _ = self.req("GET", "/api/units", headers={"Host": "evil.example:80"})
+        self.assertEqual(status, 403)
+
+    def test_cross_site_post_refused(self):
+        status, _ = self.req("POST", "/api/start", body=b"{}",
+                             headers={"Content-Type": "application/json", "Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+
+    def test_form_post_refused(self):
+        status, _ = self.req("POST", "/api/start", body=b"max_units=5",
+                             headers={"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 415)
+
+    def test_stop_when_idle(self):
+        status, data = self.req("POST", "/api/stop", body=b'{"mode":"now"}',
+                                headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 409)
+        self.assertIn("Nothing is running", json.loads(data)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

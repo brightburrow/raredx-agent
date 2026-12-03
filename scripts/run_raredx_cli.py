@@ -16,6 +16,8 @@ Features:
   - One targeted repair turn (resumed session, cached) when the desk or rare.sh check refuses an answer
   - A desk outage (429/5xx/no answer) stops the run and keeps the unit, instead of releasing it
   - Exact token usage (and Claude's own cost figure) logged to state/run_log.jsonl
+  - A graceful stop: if state/stop_requested exists, the run ends before taking its next unit
+    (the unit in hand is finished first; `scripts/dashboard.py` uses this for "Stop after this unit")
 
 Claude backend: needs `claude` (Claude Code) on PATH, signed in (subscription or API key).
 Antigravity backend: needs `agy` on PATH (`curl -fsSL https://antigravity.google/cli/install.sh | bash`).
@@ -39,6 +41,7 @@ RX_DIR = os.path.join(REPO_DIR, ".pnp", "raredx")
 HELPER_PY = os.path.join(WORKSPACE, "scripts", "helper.py")
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "compact-rubric.md")
+STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
 
 RUNNER_NOTE = """You are run headless by scripts/run_raredx_cli.py. The runner owns the desk: it took the unit,
 and it alone sends or releases it, so never run rare.sh, helper.py submit, helper.py release or helper.py next
@@ -102,6 +105,18 @@ def routing_for_backend(cfg: dict, backend: str) -> dict:
     elif not routing:
         return dict(AGY_DEFAULT_ROUTING)
     return routing
+
+
+def stop_requested(path: str = "") -> bool:
+    """True when a graceful stop was asked for (touch state/stop_requested); the file is removed."""
+    path = path or STOP_FILE
+    if not os.path.isfile(path):
+        return False
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return True
 
 
 def list_held_ids() -> set:
@@ -253,6 +268,8 @@ def main() -> int:
         print(f"git pull failed: {pull.stderr.strip()}", file=sys.stderr)
         return 1
 
+    stop_requested()  # a stop asked for before this run started does not apply to it
+
     up_chk = run_helper(["check-upstream", "--strict"], echo=True)
     if up_chk.returncode != 0 and not args.allow_upstream_drift:
         print("Stopping: the upstream rules changed. Read the new rare.sh / join.txt, update the rubric and "
@@ -320,6 +337,9 @@ def main() -> int:
     empty_waits = 0
     idx = 0
     while idx < max_units:
+        if stop_requested():
+            print("Stop requested; not taking another unit.")
+            return finish(" (stopped on request)")
         idx += 1
         uid = None
         if pending_held:
