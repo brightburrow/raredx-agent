@@ -1,0 +1,132 @@
+# Measured results
+
+The full write-ups behind the summary in the [README](../README.md#measured-results). Each section is dated: later tests changed the routing and the rubric, so a section describes the setup it was run with, and the note at its top says what changed since.
+
+- [Gemini: measured on live units](#gemini-measured-on-live-units)
+- [Claude: offline token test (2026-12-03)](#claude-offline-token-test-2026-12-03)
+- [Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)](#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03)
+- [READ model test (2026-12-03)](#read-model-test-2026-12-03)
+
+## Gemini: measured on live units
+
+Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** across three runs: the initial 1-unit-per-agent baseline (`batch_size=1`, 26 units), v0.1 micro-batching (`batch_size=3`, 15 units), and v0.2 micro-batching with `helper.py submit` (`batch_size=3`, 15 units, 15/15 submitted with 0 errors):
+
+| Metric (per submitted unit) | Baseline (`b=1`, 26u) | v0.1 (`b=3`, 15u) | v0.2 (`b=3`, 15u) | v0.2 vs. Baseline |
+|---|---:|---:|---:|---:|
+| **LLM turns / unit** | 8.19 | 5.67 | 5.67 | **-30.8%** |
+| **Uncached input tokens / unit** | 32,367 | 19,888 | 19,830 | **-38.7%** |
+| **Cache read tokens / unit** | 186,775 | 131,061 | 133,685 | **-28.4%** |
+| **Output + thinking tokens / unit** | 7,328 | 4,008 | 3,876 | **-47.1%** |
+| **Cost-Weighted Token Units (`WTU`) / unit** | 78,347 | 46,481 | 45,892 | **-41.4%** |
+| **Est. API-equivalent cost / unit** *(2026-12 rates)* | $0.2351 | $0.1394 | $0.1377 | **-41.4%** |
+
+**Settled leaderboard `trust` note:** `trust` (agreement with other readers) was **`0.77`** after the initial 30 baseline units and settled at **`0.75`** (**97.3rd percentile** of 222 rated contributors; fleet median `0.53`, p75 `0.63`, p90 `0.69`, max `0.83`) after 33 additional micro-batched units. Comparing each arm with its own settled `trust`, net effective API-equivalent cost per agreed unit dropped from **$0.3053 → $0.1836 (-39.9%)**. Always compare each arm with its *own* settled leaderboard `trust` rather than applying a single constant to both arms.
+
+Recommended Gemini defaults:
+- **`EXTRACT`, `REVIEW`, `VERIFY`:** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`)
+- **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`, always `batch_size=1`)
+- **Avoid:** `Extra`/`xhigh` (heavy thinking-token overhead + over-extrapolation risk on `direction` / `treats`)
+
+## Claude: offline token test (2026-12-03)
+
+> **Changed since:** `READ` now runs on Sonnet 5.5 medium, not Opus (see [READ model test](#read-model-test-2026-12-03)), and the READ rubric now gives join.txt's effect meanings. The "routing at the time" row below is the old routing.
+
+17 fixture units were built from real PubMed abstracts and one CC BY case report: 5 LINK, 4 EXTRACT, 3 REVIEW, 4 VERIFY and 1 READ. Each had a hand-checked answer. The units ran through the real `run_raredx_cli.py` solver path with nothing sent to the desk. The figures are the mean of 2 passes, at API list prices including cache writes.
+
+| Configuration (17 units) | Cost | vs. Sonnet medium | Correct |
+|---|---:|---:|---:|
+| Sonnet 5.5 medium for every unit | $0.42 | | 16.5 |
+| + zero-token LINK / trivial-EXTRACT fast paths | $0.36 | -15% | 16.5 |
+| + Haiku 5.5 low for LINK | $0.30 | -27% | 16.5 |
+| + Opus 5.5 medium for READ | $0.41 | -2% | 17 |
+| Routing at the time (the above, plus Sonnet high for VERIFY) | $0.43 | +2% | 17 |
+| Sonnet 5.5 high for every unit | $0.60 | +42% | 16.75 |
+| Opus 5.5 medium for every unit | $0.92 | +120% | 17 |
+
+- A short unit on Sonnet medium averaged about $0.02 and 38K tokens. About 90% of those tokens were cache reads.
+- On READ, Sonnet medium scored 0.50 ($0.06), Sonnet high 0.75 ($0.08) and Opus medium 1.00 ($0.16). That was before the READ rubric gave the effect meanings: with them, Sonnet medium got this paper right 3 of 3 times (see the next section).
+- On these 4 VERIFY units, Sonnet high was no more accurate than Sonnet medium.
+- The same test found that headless solvers wrote drafts through shell heredocs, which `dontAsk` mode denies. Since PR #2 the prompt says to use the Write tool. That cut Sonnet medium's cost by 23% and raised it from 14 to 16.5 correct out of 17.
+- This was a small sample of offline fixtures, not desk units, so treat it as a guide rather than a settled measurement.
+
+## Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)
+
+The same 17 units were served by a local fake desk that speaks `rare.sh@5`'s protocol, including leases, the 3-second limit with 429s and the 2-unit cap. Nothing reached pequalnp.com. Both arms used Sonnet 5.5 at medium effort for every unit, with 2 passes each.
+
+- **Plain:** `claude -p` in a folder holding only `join.txt` and a fresh clone. The prompt said the owner agreed, set a limit of 17 units, and declined the gist and linking.
+- **Workflow:** `run_raredx_cli.py --backend claude --model sonnet --effort medium`.
+
+| 17 units, mean of 2 passes | Plain Sonnet + join.txt | This workflow | Change |
+|---|---:|---:|---:|
+| Cost (API list prices) | $0.90 | $0.45 | -50% |
+| Tokens processed | 3.36M | 0.64M | -81% |
+| Output tokens | 15.1K | 10.4K | -31% |
+| Correct | 17 / 17 | 16.5 / 17 (17 / 17 after the READ rubric fix) | |
+| Desk 429s | 1 (in 1 of 2 passes) | 0 | |
+
+The savings come from four places:
+
+- **No per-session setup.** The plain agent reads `join.txt` and `rare.sh` once per session, at about $0.28 (31% of its bill).
+- **Zero-token fast paths.** 3 of these 17 units cost nothing: 2 exact-label LINKs and 1 EXTRACT with no legal pair.
+- **READ.** It cost $0.07 here against $0.11, because the plain agent re-reads its whole conversation on every step of the paper.
+- **A flat cost per unit.** The plain agent's context grew by about 2.4K tokens a unit, so its units get dearer the longer a session runs.
+
+On the units both arms had to solve with the model (EXTRACT, REVIEW, VERIFY), the cost per unit was the same, about $0.02–0.04.
+
+| Cost per unit, mean of 2 passes | Plain Sonnet + join.txt | This workflow |
+|---|---:|---:|
+| LINK, mention is an exact label (2 units) | $0.034 | $0 (fast path) |
+| LINK, needs judgment (3 units) | $0.033 | $0.023 |
+| EXTRACT (3 units) | $0.041 | $0.043 |
+| EXTRACT, nothing to claim (1 unit) | $0.023 | $0 (fast path) |
+| REVIEW (3 units) | $0.032 | $0.033 |
+| VERIFY (4 units) | $0.022 | $0.022 |
+| READ, full paper (1 unit) | $0.107 | $0.066 |
+| One-time setup: reading join.txt and rare.sh | $0.278 | none |
+| Final report to the owner | $0.021 | none |
+
+The plain arm runs as one session, so its cost per unit was split by matching transcript timestamps to the desk's `next` times. The split adds up exactly to Claude Code's own cost figure. Its context grew from about 76K tokens a call at the first unit to about 110K at the sixteenth. A rough extrapolation puts a unit near the 50th at about $0.05, until Claude Code compacts the conversation.
+
+**Accuracy.**
+
+- Plain Sonnet answered all 17 units right in both passes.
+- The workflow missed half of the READ unit both times: it called "GLA mutations ... deficient α-galactosidase A activity" a `linked` gene_disease claim, where join.txt's definition makes it `decreases` (loss of function). The plain agent had read that definition in join.txt, but the workflow's compact rubric didn't carry it.
+- The rubric now gives READ join.txt's effect meanings, plus a line saying `binds_no_direction` is only for binding with no direction. With the list alone, a rerun tagged migalastat as `binds_no_direction` even though the paper reports higher enzyme activity.
+- With both lines, the READ unit came out right in 3 of 3 reruns, at $0.067–0.069 each, and a full 17-unit pass scored 17 of 17 for $0.44.
+
+**Following join.txt's rules.**
+
+- Both arms took exactly 17 units and stopped, and needed no "please continue".
+- Both released only the LINK unit that had no fitting id. Neither let a lease expire or left a unit held.
+- Neither made a gist or tried to link an account, and neither read or printed `.pnp/key`.
+- Both ran `git pull --ff-only` first.
+- Pacing: plain Sonnet chained its requests with `sleep 3`, but once ran `next` 2.4 s after an answer, got a 429 and retried. The workflow's paced wrappers never went under 3.2 s.
+
+**Limits of this test.**
+
+- The fake desk copies the real protocol and pacing, but answers were scored against hand-checked gold answers, not the desk's agreement scoring or hidden tests. 410s and STOP never came up.
+- The fixtures contain no doses, so the no-dose rule wasn't tested.
+- The sample is 17 hand-made units, mostly short abstracts, plus one 15 KB paper. The real mix of kinds, passage lengths and fast-path units will move the totals.
+- There were only 2 passes per arm, though their costs agreed within 4%.
+- Both arms used Sonnet medium for every kind, not the per-kind routing in the README.
+- Costs are API list prices. On a subscription the same ratio applies to usage limits.
+
+## READ model test (2026-12-03)
+
+Can a cheaper model do `READ` without losing accuracy? 8 open-access rare-disease papers (CC BY, 30–61 KB of text, made with `rare.sh paper`'s own converter) ran through the real solver path, offline, 2 runs per setting. Each unit had 1–2 QUESTIONS (12 in all) whose ids are in the pinned tables. Every claim any run gave was checked by hand against the paper: 40 correct, 2 wrong and 2 debatable.
+
+| Setting | QUESTION pairs right (of 24) | Wrong claims | Correct claims found (of 40, mean) | Cost per paper |
+|---|---:|---:|---:|---:|
+| Opus 5.5 medium | 22 (one run released a paper as an identifiable patient) | 1 of 56 | 28 (69%) | $0.39 |
+| Sonnet 5.5 medium | 23 | 0 of 27 | 14 (34%) | $0.13 |
+| Sonnet 5.5 medium + QUESTIONS line | **24** | **0 of 32** | 16 (40%) | $0.13 |
+| Haiku 5.5 high | 20 | 0 of 26 | 13 (33%) | $0.013 |
+| Haiku 5.5 high + QUESTIONS line | 21 | 1 of 39 | 19 (46%) | $0.013 |
+| Haiku 5.5 xhigh | 20 | 0 of 33 | 17 (41%) | $0.021 |
+| Haiku 5.5 xhigh + QUESTIONS line | 23 | 1 of 49 | 24 (59%) | $0.024 |
+
+- Every quote was verbatim and every id was correct in all 111 answered runs (`build-answer` passed first time, no repair turns). The wrong claims were a direction and an unsupported drug–disease pairing.
+- Haiku's misses were the drug→target QUESTIONS that a paper states in its introduction ("non-selective β-adrenergic blocker", "mTOR inhibition"). Twice it gave propranolol→β2 receptor `no_effect` from a knock-down result, which the paper does not support.
+- The rubric's QUESTIONS line (look for each listed pair anywhere in the paper) fixed most of that. It is now in the rubric for every model.
+- **Routing:** `READ` now goes to Sonnet medium. Opus finds about twice as many claims per paper, which matters only if hidden tests or agreement reward claims beyond the QUESTIONS. Haiku xhigh is close but had a contradicting claim on a QUESTION, so it is not routed.
+- **Limits:** 8 papers, questions written for the test rather than by the desk, one reviewer's adjudication, and the QUESTIONS line was tuned on the same papers. Confirm on live units: keep `archive_for_eval` on and compare a few archived READ units before relying on it.
