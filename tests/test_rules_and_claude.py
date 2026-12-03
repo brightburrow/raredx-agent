@@ -437,6 +437,16 @@ class TestClaudeBackend(unittest.TestCase):
             st, _, _, _ = claude_cli.invoke_claude("claude", "p", "sonnet", "low", "", [], [], ".", 1)
         self.assertEqual(st, "TIMEOUT")
 
+    def test_headless_solver_is_told_to_write_the_draft_with_write_tool(self):
+        # In dontAsk mode Bash runs only the allowed helper commands; a model that writes the draft with
+        # `python3 -c` or a heredoc is denied and gives up (seen with Sonnet medium in the token test).
+        self.assertIn("Write tool", run_raredx_cli.RUNNER_NOTE)
+        prompt = run_raredx_cli.solve_prompt("U-1", "extract", "L1", "claude-sonnet-5-5", "")
+        self.assertIn("with the Write tool (not Bash)", prompt)
+        allowed, _ = claude_cli.solver_permissions("U-1")
+        self.assertIn("Edit(./rare-diseases/.pnp/raredx/**)", allowed)
+        self.assertFalse(any(a.startswith("Bash(python3 -c") for a in allowed))
+
     def test_parse_timeout(self):
         self.assertEqual(claude_cli.parse_timeout_s("15m"), 900)
         self.assertEqual(claude_cli.parse_timeout_s("90s"), 90)
