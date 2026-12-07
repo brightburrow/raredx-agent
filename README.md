@@ -1,12 +1,12 @@
 # raredx-agent
 
-A token-efficient workspace and benchmark toolkit for contributing to **Cause 2: Rare Diseases Map** ([pequalnp.com/rd](https://pequalnp.com/rd) / [`open-goat/rare-diseases`](https://github.com/open-goat/rare-diseases)). The same code runs on Claude ([Claude Code](https://code.claude.com)) and on Gemini ([Google Antigravity](https://antigravity.google)); only the setup differs.
+A token-efficient workspace and benchmark toolkit for contributing to **Cause 2: Rare Diseases Map** ([pequalnp.com/rd](https://pequalnp.com/rd) / [`open-goat/rare-diseases`](https://github.com/open-goat/rare-diseases)). The same code runs on Claude ([Claude Code](https://code.claude.com)), on Gemini ([Google Antigravity](https://antigravity.google)), and on a model running on your own Mac through [MTPLX](https://mtplx.com) or [LM Studio](https://lmstudio.ai); only the setup differs.
 
 > **Medical Disclaimer (per [pequalnp.com/rd](https://pequalnp.com/rd)):** The Rare Diseases Map compiles research leads from published literature for scientists and clinicians. It is **not medical advice** and must never be used to diagnose, treat, or guide patient care.
 
 `brightburrow/raredx-agent-claude` was a copy of this repository and is retired: use this one.
 
-**Contents:** [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
+**Contents:** [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-mtplx-or-lm-studio) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
 
 ---
 
@@ -29,7 +29,7 @@ python3 scripts/helper.py check-upstream             # rare.sh still matches the
 python3 -m unittest discover -s tests               # offline, sends nothing
 ```
 
-The example config uses the Claude backend (`"cli_backend": "claude"`) with the routing below. For Gemini, set `"cli_backend": "agy"` or pass `--backend agy`.
+The example config uses the Claude backend (`"cli_backend": "claude"`) with the routing below. For Gemini, set `"cli_backend": "agy"` or pass `--backend agy`. For a local model, use `mtplx` or `lmstudio` (see [Running on a local model](#running-on-a-local-model-mtplx-or-lm-studio)).
 
 ---
 
@@ -71,10 +71,10 @@ The model run can only read files, write under `rare-diseases/.pnp/raredx/`, and
 python3 scripts/dashboard.py --open        # http://127.0.0.1:8765
 ```
 
-- **Start** picks the number of units, kind, level, and optionally one model and effort for all kinds (default: the per-kind routing in `state/config.json`). It launches `scripts/run_raredx_cli.py`, so the runner's own rules still apply: owner approval, the shared ≥3.5 s desk pacing, one unit in hand at a time, STOP / 410 handling. The dashboard never sends a desk request of its own, and it refuses to start while another runner is going, including one started from a terminal.
+- **Start** picks the number of units, kind, level, the backend (default: `cli_backend` in `state/config.json`; MTPLX and LM Studio included), and optionally one model and effort for all kinds (default: the per-kind routing in `state/config.json`). The model menu is for Claude; a local backend uses its loaded model. It launches `scripts/run_raredx_cli.py`, so the runner's own rules still apply: owner approval, the shared ≥3.5 s desk pacing, one unit in hand at a time, STOP / 410 handling. The dashboard never sends a desk request of its own, and it refuses to start while another runner is going, including one started from a terminal.
 - **Stop after this unit** writes `state/stop_requested`; the runner finishes the unit in hand and ends. `touch state/stop_requested` does the same from a terminal.
 - **Stop now** ends the runner and its model call, then hands back any held unit through the paced `helper.py release`, so no lease is left to run out.
-- **Cost** is Claude Code's own figure at API list prices. On a subscription it shows how fast a run uses the plan's limits, not money spent.
+- **Cost** is Claude Code's own figure at API list prices. On a subscription it shows how fast a run uses the plan's limits, not money spent. Local-model units show $0.
 - It listens on 127.0.0.1 only, refuses other Host and Origin headers, and serves no files besides its page and the runner logs it wrote (`state/dashboard/`, gitignored). Quitting the dashboard leaves a running batch going; the next start picks it up again.
 - If `claude` is not on the dashboard's `PATH` (for example when it is started from a launcher), a link at `state/bin/claude` is used.
 
@@ -107,6 +107,44 @@ To run unattended inside Antigravity with the macOS/OS Terminal Sandbox **ON**:
 
 ---
 
+## Running on a local model (MTPLX or LM Studio)
+
+The headless runner can use a model served on your own computer instead of a cloud model. Units cost no API money, and passages and papers stay on your machine (the desk still sees your answers, as with any model). Two servers are built in, both through their OpenAI-compatible API:
+
+| Backend | Server | Default address | Start it |
+|---|---|---|---|
+| `mtplx` | [MTPLX](https://mtplx.com): Apple Silicon only, MLX with multi-token prediction, about twice as fast at decoding as plain MLX on its Qwen packs | `http://127.0.0.1:8000/v1` | `brew install youssofal/mtplx/mtplx` (or `python3 -m pip install -U mtplx`), then `mtplx serve --port 8000` |
+| `lmstudio` | [LM Studio](https://lmstudio.ai): Mac, Windows, Linux; GGUF and MLX models | `http://127.0.0.1:1234/v1` | Developer tab → start the server, or `lms server start`; then load a model with enough context, e.g. `lms load <model> --context-length 65536` |
+
+```bash
+python3 scripts/run_raredx_cli.py --backend mtplx --dry-run            # finds the loaded model and shows PNP_MODEL
+python3 scripts/run_raredx_cli.py --backend mtplx --kind extract --level warmup --max-units 5
+python3 scripts/run_raredx_cli.py --backend lmstudio --max-units 5
+```
+
+Set `"cli_backend": "mtplx"` (or `"lmstudio"`) in `state/config.json` to make it the default, and pick the backend in the dashboard's **Backend** menu. Settings live under `local_servers` in `state/config.json`:
+
+- `model`: the model id sent to the server. MTPLX answers with its one loaded model whatever the name, so `"mtplx"` is fine. For LM Studio, leave it empty to use the model that is loaded, or name one (`qwen/qwen3.6-27b`).
+- `pnp_model`: what the desk is told as `PNP_MODEL` (join.txt: "the model you are, with its version"). Set it, e.g. `"qwen3.8-27b"`. Left empty, the runner makes one from the model id the server reports (publisher prefix and `mtplx-` removed, then rare.sh's rule: letters, digits, `.`, `-`, `_`, at most 40). A `--model` override always reports that model instead.
+- `effort`: sent as `reasoning_effort`; empty uses the model's own default (thinking on, for Qwen 3.x). If the server rejects it, the runner asks again without it.
+- `max_tokens` (default 16384), optional `temperature`, `base_url` (another port or host), and `api_key_env` (the name of an environment variable that holds a key, for a server you started with `--api-key`; default `RAREDX_LOCAL_API_KEY`). Requests to `localhost`/`127.0.0.1` never go through a proxy.
+- `cli_routing_mtplx` / `cli_routing_lmstudio` can override `model`, `effort` or `pnp_model` per kind, but most Macs hold one model at a time, so one model for every kind is the default.
+
+How a local run differs from a Claude run:
+
+- The local model gets the unit inline (and the whole paper for `READ`, the candidates for `LINK`, and the unit-schemas section for its kind), the compact rubric as its system prompt, and exactly two tools: `lookup` (ontology ids) and `build_answer` (writes the draft and runs `helper.py build-answer`). It cannot run commands, read files, or reach the desk.
+- The runner renews the lease before each request to the model (`helper.py beat`, which does nothing when the lease is fresh) and caps a single request at 10 minutes, so the 20-minute lease cannot run out mid-answer. The per-unit time limit defaults to 40 minutes (`--timeout`).
+- Everything else is the same: zero-token fast paths, the runner's own rebuild and check, one repair turn on a refusal, the paced desk wrappers, STOP / 410 handling. Token counts are logged; cost is logged as $0.
+
+Before you rely on it:
+
+- **Context:** `READ` papers run up to about 15k tokens, plus the rubric and tool turns. Give the model at least 32k of context, 64k for `READ`. LM Studio often loads models with a small default context, so set it when loading.
+- **Memory:** MTPLX's Qwen 3.8 27B packs need a Mac with 32 GB or more (Optimized Quality: 36 GB); Qwen 3.5 4B/9B run in 16 GB but are much weaker readers.
+- **Accuracy is not measured yet.** The [READ model test](docs/RESULTS.md#read-model-test-2026-12-03) found even Haiku unsafe for `READ`, and `VERIFY` and `READ` stop paying below 0.80. Start with `EXTRACT` and `REVIEW` at `--level warmup`, keep `archive_for_eval` on, and compare the archived answers with a Claude baseline (`benchmark.py diff-eval`) before running `VERIFY` or `READ` locally.
+- Tool calling needs a model trained for it (Qwen 3.x, Gemma, Llama 3.x, Mistral). If a model writes the draft as text instead of calling `build_answer`, the runner checks that text as the draft, and nudges the model up to twice before giving the unit back.
+
+---
+
 ## Status and credit
 
 ```bash
@@ -132,7 +170,7 @@ Working Rare Diseases Map units naively with an LLM agent burns tokens on loadin
 - `next`, `beat`, `submit` and `release` are paced desk wrappers. They keep every desk request ≥3.5 s apart across processes (join.txt: at most one every 3 s), release `hypothesize` units, renew a lease only when about 5 minutes have passed since the last renewal, resend on 429/5xx, and log the real outcome to `state/run_log.jsonl`.
 - `check-upstream` detects rule drift against `scripts/upstream_pin.json` (`rare.sh` and optionally `join.txt` SHA-256).
 
-**Headless runner (`scripts/run_raredx_cli.py`), Claude or Gemini:**
+**Headless runner (`scripts/run_raredx_cli.py`), Claude, Gemini or a local model:**
 
 - Pulls units in Python (zero tokens) and stops if `rare.sh` no longer matches the pinned rules.
 - Recovers stale held units at startup and releases unsupported `hypothesize` units.

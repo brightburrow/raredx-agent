@@ -90,6 +90,7 @@ select, input[type=number] {
 }
 select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2386868b' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; padding-right: 30px; }
 select:focus, input:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+select:disabled { opacity: 0.45; }
 .stepper { display: flex; align-items: center; background: var(--fill-2); border-radius: 10px; }
 .stepper input { background: transparent; text-align: center; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
 .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; }
@@ -200,6 +201,15 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
           <option value="solid">Solid</option>
           <option value="hard">Hard</option>
           <option value="open">Open</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="backend">Backend</label>
+        <select id="backend">
+          <option value="">From config</option>
+          <option value="claude">Claude</option>
+          <option value="mtplx">MTPLX (local)</option>
+          <option value="lmstudio">LM Studio (local)</option>
         </select>
       </div>
       <div class="field">
@@ -359,12 +369,24 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   $("inc").onclick = function () { $("units").value = clampUnits(clampUnits($("units").value) + 1); };
   $("units").onchange = function () { $("units").value = clampUnits($("units").value); };
 
+  // A local server (MTPLX, LM Studio) uses the model it has loaded: the Claude model choice does not apply
+  var cfgBackend = "";
+  var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", mtplx: "MTPLX", lmstudio: "LM Studio" };
+  function syncModel() {
+    var b = $("backend").value || cfgBackend;
+    var local = b === "mtplx" || b === "lmstudio";
+    $("model").disabled = local;
+    if (local) $("model").value = "";
+    $("backend").options[0].textContent = cfgBackend ? "From config (" + (BACKEND_NAMES[cfgBackend] || cfgBackend) + ")" : "From config";
+  }
+  $("backend").onchange = syncModel;
+
   function say(text, err) { $("formMsg").textContent = text || ""; $("formMsg").className = "msg" + (err ? " err" : " muted"); }
 
   $("start").onclick = function () {
     var body = {
       max_units: clampUnits($("units").value), kind: state.kind, level: $("level").value,
-      model: $("model").value, effort: $("effort").value, archive: $("archive").checked
+      backend: $("backend").value, model: $("model").value, effort: $("effort").value, archive: $("archive").checked
     };
     $("start").disabled = true;
     say("Starting…");
@@ -421,6 +443,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       else { banner.hidden = true; }
 
       if (!defaultsSet && c.exists) { $("units").value = clampUnits(c.max_units_per_run); defaultsSet = true; }
+      if (c.backend !== cfgBackend) { cfgBackend = c.backend || ""; syncModel(); }
 
       var routes = $("routes"); routes.textContent = "";
       if (c.routes && !c.routes.error) {

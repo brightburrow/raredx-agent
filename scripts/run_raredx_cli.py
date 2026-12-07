@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Headless auto-router for pequalnp.com/rd: Claude Code (`claude -p`) or Antigravity (`agy -p`).
+"""Headless auto-router for pequalnp.com/rd: Claude Code (`claude -p`), Antigravity (`agy -p`), or a local
+model server (MTPLX or LM Studio, through their OpenAI-compatible API; see scripts/local_llm.py).
 
 Features:
   - Deterministic desk plumbing in Python (0 LLM tokens): every desk request goes through
@@ -21,6 +22,8 @@ Features:
 
 Claude backend: needs `claude` (Claude Code) on PATH, signed in (subscription or API key).
 Antigravity backend: needs `agy` on PATH (`curl -fsSL https://antigravity.google/cli/install.sh | bash`).
+MTPLX backend: `mtplx serve --port 8000` running (Apple Silicon). LM Studio backend: its server running
+(`lms server start`, port 1234) with a chat model loaded. Both are set in state/config.json `local_servers`.
 """
 
 import argparse
@@ -34,6 +37,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import claude_cli  # noqa: E402
+import local_llm  # noqa: E402
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_DIR = os.path.join(WORKSPACE, "rare-diseases")
@@ -41,6 +45,8 @@ RX_DIR = os.path.join(REPO_DIR, ".pnp", "raredx")
 HELPER_PY = os.path.join(WORKSPACE, "scripts", "helper.py")
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "compact-rubric.md")
+SCHEMAS_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "unit-schemas.md")
+BACKENDS = ("claude", "agy") + local_llm.LOCAL_BACKENDS
 STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
 
 RUNNER_NOTE = """You are run headless by scripts/run_raredx_cli.py. The runner owns the desk: it took the unit,
@@ -94,7 +100,12 @@ def pick_backend(requested: str, cfg: dict) -> str:
 
 
 def routing_for_backend(cfg: dict, backend: str) -> dict:
-    """cli_routing_<backend> if present, else cli_routing; a Claude run never takes Gemini routes."""
+    """cli_routing_<backend> if present, else cli_routing; a Claude run never takes Gemini routes.
+
+    A local backend (mtplx, lmstudio) uses the model of `local_servers.<backend>` for every kind, with
+    optional per-kind overrides in cli_routing_<backend>; it never takes the Claude or Gemini routes."""
+    if backend in local_llm.LOCAL_BACKENDS:
+        return local_llm.local_routing(cfg, backend)
     routing = cfg.get(f"cli_routing_{backend}") or cfg.get("cli_routing") or {}
     if backend == "claude":
         if not routing or not all(claude_cli.is_claude_model((r or {}).get("model", "")) for r in routing.values()):
@@ -203,16 +214,37 @@ def solve_prompt(uid: str, kind: str, level: str, pnp_model: str, rubric_inline:
     return "\n".join(lines)
 
 
+def local_unit_prompt(uid: str, kind: str, level: str, unit_schemas: str = ""):
+    """The prompt for a local model: the unit itself (and the paper or LINK candidates) inline, since the local
+    model gets no file or shell tools. None when the unit cannot be shown."""
+    shown = run_helper(["show", uid])
+    if shown.returncode != 0 or not shown.stdout.strip():
+        return None
+    paper = ""
+    if kind == "read":
+        paper_path = os.path.join(RX_DIR, f"{uid}.paper.txt")
+        if not os.path.isfile(paper_path):
+            return None
+        with open(paper_path, "r", encoding="utf-8", errors="replace") as f:
+            paper = f.read()
+    link_info = run_helper(["link-candidates", uid]).stdout if kind == "link" else ""
+    return local_llm.build_unit_prompt(uid, kind, level, shown.stdout, paper, link_info,
+                                       local_llm.schema_section(unit_schemas, kind))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Headless Claude Code / Antigravity runner for pequalnp.com/rd")
-    parser.add_argument("--backend", default="", choices=["", "auto", "claude", "agy"],
-                        help="Model CLI (default: state/config.json cli_backend, else auto = claude if installed)")
+    parser.add_argument("--backend", default="", choices=["", "auto"] + list(BACKENDS),
+                        help="claude, agy, or a local server: mtplx or lmstudio "
+                             "(default: state/config.json cli_backend, else auto = claude if installed)")
     parser.add_argument("--max-units", type=int, help="Maximum units to process (defaults to state/config.json)")
     parser.add_argument("--kind", default="", choices=["", "link", "extract", "review", "verify", "read"])
     parser.add_argument("--level", default="", choices=["", "warmup", "solid", "hard", "open"])
-    parser.add_argument("--model", default="", help="Override model for all kinds (claude: sonnet|opus|haiku or a full id)")
-    parser.add_argument("--effort", default="", help="Override effort for all kinds (low|medium|high|xhigh|max)")
-    parser.add_argument("--timeout", default="15m", help="Per-unit model time limit (default: 15m)")
+    parser.add_argument("--model", default="", help="Override model for all kinds (claude: sonnet|opus|haiku or a "
+                                                    "full id; mtplx/lmstudio: the server's model id)")
+    parser.add_argument("--effort", default="", help="Override effort for all kinds (low|medium|high|xhigh|max; "
+                                                     "local servers get it as reasoning_effort)")
+    parser.add_argument("--timeout", default="", help="Per-unit model time limit (default: 15m, 40m on a local server)")
     parser.add_argument("--archive", action="store_true", help="Archive units locally in state/eval_archive/<tag>/ for replay")
     parser.add_argument("--archive-tag", default="cli", help="Subdirectory tag under state/eval_archive/ (default: cli)")
     parser.add_argument("--release-stale", action="store_true", help="Release stale held units at startup instead of resuming them")
@@ -227,15 +259,30 @@ def main() -> int:
         return 2
 
     backend = pick_backend(args.backend, cfg)
+    if backend not in BACKENDS:
+        print(f"Unknown backend {backend!r}: use one of {', '.join(BACKENDS)}.", file=sys.stderr)
+        return 2
     is_claude = backend == "claude"
+    is_local = backend in local_llm.LOCAL_BACKENDS
     max_units = args.max_units or int(cfg.get("max_units_per_run") or 5)
     pnp_link = str(cfg.get("pnp_link", "off"))
     routing = routing_for_backend(cfg, backend)
     fallback_pnp = str(cfg.get("pnp_model") or ("claude-sonnet-5-5" if is_claude else "gemini-4-neon-medium"))
     archive_flag = args.archive or bool(cfg.get("archive_for_eval", False))
-    timeout_s = claude_cli.parse_timeout_s(args.timeout)
+    timeout_s = claude_cli.parse_timeout_s(args.timeout or ("40m" if is_local else "15m"))
+
+    local = {}
+    if is_local:
+        settings = local_llm.server_settings(cfg, backend)
+        local = {"settings": settings, "api_key": local_llm.api_key_for(settings), "served": "", "error": ""}
+        try:
+            local["served"] = local_llm.detect_served_model(backend, settings["base_url"], local["api_key"])
+        except local_llm.LocalServerError as exc:
+            local["error"] = str(exc)
 
     def route(kind_key: str) -> tuple:
+        if is_local:
+            return local_llm.resolve_local_route(routing, kind_key, args.model, args.effort, local["served"])
         return resolve_route(routing, kind_key, args.model, args.effort, fallback_pnp, effort_in_pnp=not is_claude)
 
     init_model, init_effort, init_pnp_model = route(args.kind or "extract")
@@ -243,7 +290,9 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps({
             "backend": backend,
-            "cli_path": shutil.which("claude" if is_claude else "agy"),
+            "cli_path": None if is_local else shutil.which("claude" if is_claude else "agy"),
+            **({"server": {"base_url": local["settings"]["base_url"], "served_model": local["served"],
+                           "error": local["error"]}} if is_local else {}),
             "max_units": max_units,
             "kind": args.kind or "(desk default)",
             "level": args.level or "(desk default)",
@@ -256,8 +305,22 @@ def main() -> int:
         }, indent=2))
         return 0
 
-    cli_bin = shutil.which("claude" if is_claude else "agy")
-    if not cli_bin:
+    cli_bin = "" if is_local else shutil.which("claude" if is_claude else "agy")
+    if is_local:
+        label = local_llm.PRESETS[backend]["label"]
+        if local["error"]:
+            print(f"Error: the {label} server is not answering at {local['settings']['base_url']} "
+                  f"({local['error']}). {local_llm.PRESETS[backend]['start_hint']}", file=sys.stderr)
+            return 1
+        if not (args.model or local["served"] or all(r.get("model") for r in routing.values())):
+            print(f"Error: {label} has no chat model loaded. {local_llm.PRESETS[backend]['start_hint']}", file=sys.stderr)
+            return 1
+        print(f"{label} at {local['settings']['base_url']}: serving {local['served'] or '(model named in config)'}; "
+              f"PNP_MODEL={init_pnp_model}")
+        if init_pnp_model == "unknown":
+            print("NOTE: set local_servers.%s.pnp_model in state/config.json (e.g. qwen3.8-27b) so the desk "
+                  "is told which model reads." % backend, file=sys.stderr)
+    elif not cli_bin:
         hint = ("Install Claude Code: https://code.claude.com/docs" if is_claude
                 else "Install via: curl -fsSL https://antigravity.google/cli/install.sh | bash")
         print(f"Error: `{'claude' if is_claude else 'agy'}` not found on PATH. {hint}", file=sys.stderr)
@@ -282,8 +345,14 @@ def main() -> int:
         with open(RUBRIC_PATH, "r", encoding="utf-8") as rf:
             compact_rubric = rf.read().strip()
     # Claude: the rubric goes in the system prompt (cached prefix). agy: inline, as before.
+    # Local servers: in the system prompt too, so the server can reuse its prompt cache across units.
     system_append = f"{RUNNER_NOTE}\n\n{compact_rubric}" if is_claude else ""
-    rubric_inline = "" if is_claude else compact_rubric
+    rubric_inline = "" if (is_claude or is_local) else compact_rubric
+    local_system = f"{local_llm.LOCAL_RUNNER_NOTE}\n\n{compact_rubric}" if is_local else ""
+    unit_schemas = ""
+    if is_local and os.path.isfile(SCHEMAS_PATH):
+        with open(SCHEMAS_PATH, "r", encoding="utf-8") as sf:
+            unit_schemas = sf.read()
 
     submitted = released = withdrawn = 0
 
@@ -450,10 +519,31 @@ def main() -> int:
             if os.path.isfile(stale):
                 os.remove(stale)
 
-        prompt = solve_prompt(uid, kind, level, pnp_model, rubric_inline)
+        if is_local:
+            prompt = local_unit_prompt(uid, kind, level, unit_schemas)
+            if prompt is None:
+                print(f"Could not read {uid} for the local model", file=sys.stderr)
+                release(uid, "other", pnp_model, "local_prompt_failed")
+                continue
+        else:
+            prompt = solve_prompt(uid, kind, level, pnp_model, rubric_inline)
         print(f"[{idx}/{max_units}] Solving {uid} (kind={kind}, level={level}, pts={points}) with {backend}:{model_slug} ({effort_slug})...")
 
-        if is_claude:
+        if is_local:
+            settings = local["settings"]
+            dispatch = local_llm.make_tool_runner(uid, draft_path, lambda argv: run_helper(argv))
+
+            def heartbeat() -> int:
+                return run_helper(["beat", uid, "--model", pnp_model, "--pnp-link", pnp_link], echo=True).returncode
+
+            def turn(text: str, session=None) -> tuple:
+                return local_llm.solve(base_url=settings["base_url"], model=model_slug, prompt=text, dispatch=dispatch,
+                                       heartbeat=heartbeat, system=local_system, history=session or None,
+                                       effort=effort_slug, max_tokens=settings["max_tokens"],
+                                       temperature=settings["temperature"], api_key=local["api_key"],
+                                       timeout_s=timeout_s)
+            merge = merge_usage
+        elif is_claude:
             allowed, disallowed = claude_cli.solver_permissions(uid)
 
             def turn(text: str, session: str = "") -> tuple:
@@ -466,6 +556,11 @@ def main() -> int:
             merge = merge_usage
 
         status, reply, usage_acc, session = turn(prompt)
+        if status == "STOPPED":
+            return finish(" (STOPPED)")
+        if status == "WITHDRAWN":
+            withdrawn += 1
+            continue
 
         done = False
         for attempt in range(2):
@@ -502,7 +597,7 @@ def main() -> int:
                     feedback = "The desk refused the answer (see the runner log above); the lease is still yours."
                 if os.path.isfile(ans_path):
                     os.remove(ans_path)
-                repair_prompt = (
+                repair_prompt = local_llm.repair_prompt(uid, feedback) if is_local else (
                     f"`{uid}` was refused (the lease is still yours):\n{feedback[-1500:]}\n"
                     f"Fix `rare-diseases/.pnp/raredx/{uid}.draft.json`, re-run "
                     f"`python3 scripts/helper.py build-answer {uid} rare-diseases/.pnp/raredx/{uid}.draft.json` "
@@ -511,6 +606,12 @@ def main() -> int:
                 print(f"  Refused; running one repair turn on {uid}...")
                 status, reply, u2, session = turn(repair_prompt, session)
                 usage_acc = merge(usage_acc, u2)
+                if status == "STOPPED":
+                    return finish(" (STOPPED)")
+                if status == "WITHDRAWN":
+                    withdrawn += 1
+                    done = True
+                    break
                 continue
             print(f"Submit failed for {uid} (exit {rc})", file=sys.stderr)
             break

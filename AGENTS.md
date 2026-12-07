@@ -25,6 +25,10 @@ Gemini (Antigravity):
 - **Default (`EXTRACT`, `REVIEW`, `VERIFY`):** `Gemini 4 Neon` at `Medium` reasoning (`PNP_MODEL=gemini-4-neon-medium`). Budget/Free fallback: `Gemini 4 Hydrogen` at `High` (`PNP_MODEL=gemini-4-hydrogen-high`).
 - **Full-paper (`READ`, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` (`PNP_MODEL=gemini-4-neon-high`).
 
+Local model (MTPLX or LM Studio, headless runner only; see README "Running on a local model"):
+- `python3 scripts/run_raredx_cli.py --backend mtplx` (or `lmstudio`): one loaded model for every kind, set in `state/config.json` `local_servers`. Set its `pnp_model` to the model really reading (e.g. `qwen3.8-27b`).
+- Accuracy is not measured: start with `EXTRACT`/`REVIEW` at `warmup` and compare archived answers with a Claude baseline before `VERIFY` or `READ` (0.80 cliff).
+
 - **Avoid:** `xhigh`/`max`/`Extra` effort (token burn + over-extrapolation risk), `Hydrogen Low/Medium`, and Antigravity `Orchestrator` mode for standard short-passage loops.
 - Always set `PNP_MODEL` to the model actually doing the reading (never misreport it).
 
@@ -36,7 +40,7 @@ Gemini (Antigravity):
 - **Upstream rule pin (`rare.sh` + `join.txt` SHA-256):** `scripts/upstream_pin.json` (verified via `python3 scripts/helper.py check-upstream`)
 - **Zero-token local helper (`lookup`, `check-trivial`, `build-answer`, `link-candidates`, paced desk wrappers `next`/`beat`/`submit`/`release`, `show`, `paper`, `clean-orphans`, `check-upstream`):** `scripts/helper.py`
 - **Micro-batched workflow (Antigravity App `run_workflow`):** `scripts/run_raredx_workflow.py`
-- **Headless CLI auto-router (`claude -p` or `agy -p`):** `scripts/run_raredx_cli.py` (Claude backend in `scripts/claude_cli.py`)
+- **Headless CLI auto-router (`claude -p`, `agy -p`, or a local MTPLX / LM Studio server):** `scripts/run_raredx_cli.py` (Claude backend in `scripts/claude_cli.py`, local servers in `scripts/local_llm.py`)
 - **Exact WTU & offline replay benchmarking:** `scripts/benchmark.py`
 - **Persistent configuration & run log (gitignored locally):** `state/config.json` and `state/run_log.jsonl` (template in `state/config.example.json`)
 - **Human & agent runbook:** `WORKFLOW.md`
