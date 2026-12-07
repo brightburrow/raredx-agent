@@ -47,6 +47,8 @@ PAGE_PATH = os.path.join(SCRIPTS_DIR, "dashboard.html")
 KINDS = ("link", "extract", "review", "verify", "read")
 LEVELS = ("warmup", "solid", "hard", "open")
 MODELS = ("sonnet", "opus", "haiku")
+BACKENDS = ("claude", "agy", "mtplx", "lmstudio")
+LOCAL_BACKENDS = ("mtplx", "lmstudio")
 EFFORTS = ("low", "medium", "high")
 MAX_UNITS_CEILING = 50
 LOG_CHUNK = 64 * 1024
@@ -181,8 +183,14 @@ def config_view() -> dict:
         backend = rc.pick_backend("", cfg)
         routing = rc.routing_for_backend(cfg, backend)
         for k in KINDS:
-            m, e, p = rc.resolve_route(routing, k, "", "", str(cfg.get("pnp_model") or ""),
-                                       effort_in_pnp=backend != "claude")
+            if backend in LOCAL_BACKENDS:
+                # No request to the server here (this runs on every page refresh): an empty model is
+                # the one the server has loaded, which the runner finds when it starts.
+                m, e, p = rc.local_llm.resolve_local_route(routing, k, "", "", "")
+                m = m or "loaded model"
+            else:
+                m, e, p = rc.resolve_route(routing, k, "", "", str(cfg.get("pnp_model") or ""),
+                                           effort_in_pnp=backend != "claude")
             routes[k] = {"model": m, "effort": e, "pnp_model": p}
     except Exception as exc:  # noqa: BLE001 - the page still works without the routes
         routes = {"error": str(exc)[:200]}
@@ -197,9 +205,10 @@ def config_view() -> dict:
 
 def route_pnp_model(kind: str) -> str:
     """The PNP_MODEL a release of a held unit of this kind should report (the model that would read it)."""
-    routes = config_view().get("routes") or {}
+    view = config_view()
+    routes = view.get("routes") or {}
     r = routes.get(kind) or routes.get("extract") or {}
-    return r.get("pnp_model") or "claude-sonnet-5-5"
+    return r.get("pnp_model") or ("unknown" if view.get("backend") in LOCAL_BACKENDS else "claude-sonnet-5-5")
 
 
 # ----------------------------------------------------------------------------- processes
@@ -254,8 +263,10 @@ def held_units() -> list:
     return rows
 
 
-def build_command(opts: dict, cfg_cap: int) -> list:
-    """Validate the form and turn it into run_raredx_cli.py arguments. Raises ValueError on bad input."""
+def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
+    """Validate the form and turn it into run_raredx_cli.py arguments. Raises ValueError on bad input.
+
+    cfg_backend is the backend state/config.json picks, used when the form leaves the backend to the config."""
     try:
         raw = opts.get("max_units")
         n = int(cfg_cap if raw is None or raw == "" else raw)
@@ -264,6 +275,11 @@ def build_command(opts: dict, cfg_cap: int) -> list:
     if not 1 <= n <= MAX_UNITS_CEILING:
         raise ValueError(f"Units must be between 1 and {MAX_UNITS_CEILING}.")
     cmd = [sys.executable, "-u", RUNNER_PY, "--max-units", str(n)]
+    backend = (opts.get("backend") or "").strip().lower()
+    if backend:
+        if backend not in BACKENDS:
+            raise ValueError("Unknown backend.")
+        cmd += ["--backend", backend]
     kind = (opts.get("kind") or "").strip().lower()
     if kind:
         if kind not in KINDS:
@@ -278,6 +294,9 @@ def build_command(opts: dict, cfg_cap: int) -> list:
     if model:
         if model not in MODELS:
             raise ValueError("Unknown model.")
+        if (backend or cfg_backend) in LOCAL_BACKENDS:
+            raise ValueError("The model choice is for Claude. A local server uses the model it has loaded "
+                             "(or local_servers in state/config.json).")
         cmd += ["--model", model]
     effort = (opts.get("effort") or "").strip().lower()
     if effort:
@@ -347,7 +366,7 @@ class Runner:
                 raise RuntimeError("state/config.json is missing. Copy state/config.example.json first.")
             if not cfg["owner_approved"]:
                 raise RuntimeError("owner_approved is false in state/config.json, so the runner will not take units.")
-            cmd = build_command(opts, cfg["max_units_per_run"])
+            cmd = build_command(opts, cfg["max_units_per_run"], cfg.get("backend") or "")
             if os.path.isfile(STOP_FILE):
                 os.remove(STOP_FILE)
             os.makedirs(RUNS_DIR, exist_ok=True)

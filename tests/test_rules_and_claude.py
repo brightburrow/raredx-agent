@@ -245,6 +245,16 @@ class TestPacingAndLeases(SandboxedHelper):
             self.assertGreater(w2, 0.15)
             self.assertGreaterEqual(time.time() - t0, 0.15)
 
+    def test_gap_counts_from_the_end_of_the_previous_call(self):
+        with mock.patch.object(helper.time, "sleep", REAL_SLEEP):
+            pace = os.path.join(self.state, "p.json")
+            helper.pace_desk(0.3, pace)
+            REAL_SLEEP(0.25)              # rare.sh still running: its desk request may come late
+            helper.mark_desk_done(pace)
+            t0 = time.time()
+            helper.pace_desk(0.3, pace)
+            self.assertGreaterEqual(time.time() - t0, 0.25)
+
     def test_min_interval_never_below_three_seconds(self):
         os.makedirs(self.state, exist_ok=True)
         with open(os.path.join(self.state, "config.json"), "w") as f:
@@ -252,13 +262,13 @@ class TestPacingAndLeases(SandboxedHelper):
         self.assertEqual(helper.min_request_interval(), 3.0)
 
     def test_desk_commands_are_paced_local_ones_are_not(self):
-        with mock.patch.object(helper, "pace_desk") as pace, \
+        with mock.patch.object(helper, "pace_desk") as pace, mock.patch.object(helper, "mark_desk_done") as mark, \
                 mock.patch.object(helper.subprocess, "run", return_value=done(0)):
             helper.run_rare_cmd(["show", "U-1"])
-            self.assertEqual(pace.call_count, 0)
+            self.assertEqual((pace.call_count, mark.call_count), (0, 0))
             for cmd in ("next", "beat", "answer", "release"):
                 helper.run_rare_cmd([cmd, "U-1"])
-            self.assertEqual(pace.call_count, 4)
+            self.assertEqual((pace.call_count, mark.call_count), (4, 4))
 
     def test_recorded_lease_extends_remaining_time(self):
         uid = self.hold(expires=iso_in(120))

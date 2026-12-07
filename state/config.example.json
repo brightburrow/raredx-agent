@@ -17,6 +17,10 @@
     "verify": {"model": "claude-sonnet-5-5", "effort": "high", "pnp_model": "claude-sonnet-5-5"},
     "read": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"}
   },
+  "local_servers": {
+    "mtplx": {"base_url": "http://127.0.0.1:8000/v1", "model": "mtplx", "pnp_model": "", "effort": "", "max_tokens": 16384},
+    "lmstudio": {"base_url": "http://127.0.0.1:1234/v1", "model": "", "pnp_model": "", "effort": "", "max_tokens": 16384}
+  },
   "cli_routing_agy": {
     "extract": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
     "review": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},

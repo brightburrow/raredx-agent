@@ -299,15 +299,47 @@ def pace_desk(min_interval_s: float = None, pace_path: str = None) -> float:
     return waited
 
 
+def mark_desk_done(pace_path: str = None) -> None:
+    """Record that a desk command has just finished.
+
+    rare.sh makes its desk request some time after it starts (a STOP check on GitHub comes first, and the
+    network decides how long that takes), so the gap is also counted from the END of the previous call:
+    two requests can then never be closer than the interval, however the steps inside rare.sh are timed.
+    """
+    path = pace_path or PACE_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.seek(0)
+            try:
+                last = float((json.loads(fh.read() or "{}") or {}).get("last", 0.0))
+            except (ValueError, AttributeError, TypeError):
+                last = 0.0
+            fh.seek(0)
+            fh.truncate()
+            fh.write(json.dumps({"last": max(last, time.time())}))
+            fh.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def run_rare_cmd(rare_args: list, pnp_model: str = "", pnp_link: str = "") -> subprocess.CompletedProcess:
     env = os.environ.copy()
     if pnp_model:
         env["PNP_MODEL"] = pnp_model
     if pnp_link:
         env["PNP_LINK"] = pnp_link
-    if rare_args and rare_args[0] in DESK_COMMANDS:
+    desk = bool(rare_args) and rare_args[0] in DESK_COMMANDS
+    if desk:
         pace_desk()
-    return subprocess.run([RARE_SH] + rare_args, cwd=REPO_DIR, env=env, capture_output=True, text=True)
+    try:
+        return subprocess.run([RARE_SH] + rare_args, cwd=REPO_DIR, env=env, capture_output=True, text=True)
+    finally:
+        if desk:
+            mark_desk_done()
 
 
 def is_transient_desk_failure(stderr: str) -> bool:
