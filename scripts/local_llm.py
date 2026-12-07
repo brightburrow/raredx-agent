@@ -46,7 +46,9 @@ LOOKUP_KINDS = ("drug", "drug_read", "target", "disease", "phenotype")
 
 DEFAULT_MAX_TOKENS = 16384
 DEFAULT_MAX_TURNS = 16
-REQUEST_TIMEOUT_CAP_S = 600  # with a beat before each request the 20-minute lease never runs out mid-request
+# A lease lasts 20 minutes and helper.py beat renews it unless it was renewed under 5 minutes ago, so at least
+# 15 minutes are left when a request starts (a beat runs before each one): 14 minutes keeps a minute to spare.
+REQUEST_TIMEOUT_CAP_S = 840
 TOOL_OUTPUT_CAP = 6000
 
 # rare.sh keeps only these characters of PNP_MODEL, then 40 of them

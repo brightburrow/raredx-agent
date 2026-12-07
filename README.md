@@ -126,14 +126,14 @@ Set `"cli_backend": "mtplx"` (or `"lmstudio"`) in `state/config.json` to make it
 
 - `model`: the model id sent to the server. MTPLX answers with its one loaded model whatever the name, so `"mtplx"` is fine. For LM Studio, leave it empty to use the model that is loaded, or name one (`qwen/qwen4-35b-a3b`). If LM Studio has more than one chat model loaded (a small helper model can sit beside the big one), the runner will not guess: name the model here or with `--model`.
 - `pnp_model`: what the desk is told as `PNP_MODEL` (join.txt: "the model you are, with its version"). Set it, e.g. `"qwen3.8-27b"`. Left empty, the runner makes one from the model id the server reports (publisher prefix and `mtplx-` removed, then rare.sh's rule: letters, digits, `.`, `-`, `_`, at most 40). A `--model` override always reports that model instead.
-- `effort`: sent as `reasoning_effort`; empty uses the model's own default (thinking on, for Qwen 3.x). If the server rejects it, the runner asks again without it.
+- `effort`: sent as `reasoning_effort`; empty uses the model's own default (thinking on, for Qwen). Use a level the model knows: Qwen4 takes `off`, `low`, `high` (its default) and `xhigh`, with no `medium`. If the server rejects it, the runner asks again without it; LM Studio also has a per-model Reasoning Effort setting.
 - `max_tokens` (default 16384), optional `temperature`, `base_url` (another port or host: LM Studio's Developer tab shows the port it really uses, which is not always 1234), and `api_key_env` (the name of an environment variable that holds a key, for a server you started with `--api-key`; default `RAREDX_LOCAL_API_KEY`). Requests to `localhost`/`127.0.0.1` never go through a proxy.
 - `cli_routing_mtplx` / `cli_routing_lmstudio` can override `model`, `effort` or `pnp_model` per kind, but most Macs hold one model at a time, so one model for every kind is the default.
 
 How a local run differs from a Claude run:
 
 - The local model gets the unit inline (and the whole paper for `READ`, the candidates for `LINK`, and the unit-schemas section for its kind), the compact rubric as its system prompt, and exactly two tools: `lookup` (ontology ids) and `build_answer` (writes the draft and runs `helper.py build-answer`). It cannot run commands, read files, or reach the desk.
-- The runner renews the lease before each request to the model (`helper.py beat`, which does nothing when the lease is fresh) and caps a single request at 10 minutes, so the 20-minute lease cannot run out mid-answer. The per-unit time limit defaults to 40 minutes (`--timeout`).
+- The runner renews the lease before each request to the model (`helper.py beat`, which does nothing when the lease is fresh) and caps a single request at 14 minutes, so the 20-minute lease cannot run out mid-answer. The per-unit time limit defaults to 40 minutes (`--timeout`).
 - Everything else is the same: zero-token fast paths, the runner's own rebuild and check, one repair turn on a refusal, the paced desk wrappers, STOP / 410 handling. Token counts are logged; cost is logged as $0.
 
 Before you rely on it:
