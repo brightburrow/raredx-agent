@@ -6,6 +6,7 @@ The full write-ups behind the summary in the [README](../README.md#measured-resu
 - [Claude: offline token test (2026-12-03)](#claude-offline-token-test-2026-12-03)
 - [Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)](#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03)
 - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
+- [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
 
 ## Gemini: measured on live units
 
@@ -130,3 +131,49 @@ Can a cheaper model do `READ` without losing accuracy? 8 open-access rare-diseas
 - The rubric's QUESTIONS line (look for each listed pair anywhere in the paper) fixed most of that. It is now in the rubric for every model.
 - **Routing:** `READ` now goes to Sonnet medium. Opus finds about twice as many claims per paper, which matters only if hidden tests or agreement reward claims beyond the QUESTIONS. Haiku xhigh is close but had a contradicting claim on a QUESTION, so it is not routed.
 - **Limits:** 8 papers, questions written for the test rather than by the desk, one reviewer's adjudication, and the QUESTIONS line was tuned on the same papers. Confirm on live units: keep `archive_for_eval` on and compare a few archived READ units before relying on it.
+
+## Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)
+
+Can a model running on your own Mac do the work? `qwen/qwen4-35b-a3b` (GGUF Q4_K_M, 37 GB) ran in LM Studio on an M1 Max with 64 GB and 64k context, through the `lmstudio` backend. It took both offline kits from the Claude tests:
+
+- **17 units:** the sample units from the token test went through the real runner against the local fake desk. The scorer is the same.
+- **READ:** the 8 papers from the READ model test, with the same gold claims.
+
+Nothing was sent to pequalnp.com. Each setting ran once.
+
+| | high (the model's default) | xhigh | Sonnet 5.5 medium (earlier tests) |
+|---|---:|---:|---:|
+| 17 units correct | 16 / 17 | **17 / 17** | 16.5 / 17 |
+| READ: QUESTION pairs right | 11 / 12 | **12 / 12** | 12 / 12 (per run) |
+| READ: wrong claims | 5 of 33 | **0 of 29** | 0 of 32 |
+| READ: correct claims found (of 40) | 22 | **26** | 16 |
+| Wall time, 17 units | 30 min | 56 min | 3.2 min |
+| Wall time per READ paper | 190 s | 380 s | 17 s |
+| Output tokens (17 units / 8 papers) | 70K / 52K | 141K / 115K | |
+| Cost | $0 | $0 | $0.45 / $0.13 per paper |
+
+- **Effort:**
+  - With no `effort` set, the runner sends no `reasoning_effort`, and Qwen4 thinks at its default, `high`.
+  - LM Studio passes `reasoning_effort` through to the model. A probe on one short question gave 0 thinking characters at `none`, 9 at `low`, 63 at `medium`, 90 at `high` and 164 at `xhigh`.
+  - LM Studio refuses `off`.
+- **At high:** the 17-unit miss was a REVIEW direction question. The READ errors:
+  - a reversed direction (hamartin/tuberin → mTOR `increases_activity`; the paper says their loss raises mTOR);
+  - a self-contradiction (ALAS1 → acute hepatic porphyria given as both `decreases` and `increases_amount`);
+  - two claims from the wrong sentence (propranolol → β1 receptor from an atenolol result, and metformin → NDUFB8 from a genotype comparison);
+  - a `mixed` QUESTION split into two claims, `no_effect` and `improves`.
+- **At xhigh:** all of those were gone. Three READ claims were not in the gold set; checked against the papers, all are supported:
+  - A2A → ERK1 and ERK2;
+  - cycloheximide → GBE1 `increases_amount`, which is borderline because the paper shows the transcript rising.
+- **xhigh also has a flaw:** the Fabry case report repeated one drug–target pair with two effects (`increases_activity` and `binds_no_direction`). The scorer here counts it as correct, but the desk may not.
+- **Speed:** Qwen4 35B-A3B is a mixture-of-experts model with about 3B active parameters, and at xhigh it still averaged about 4 minutes for each of the 14 units it solved. Most of that is thinking: 0.5k to 36k output tokens per unit, the most on EXTRACT and READ.
+- **The runs also found three problems, fixed in the same PR (#9):**
+  - LM Studio had a 40M helper model loaded beside Qwen. The runner now refuses to guess which model to use.
+  - One request may take 14 minutes.
+  - `helper.py` now also counts the ≥3.5 s desk gap from the end of the previous `rare.sh` call. Before that, two desk requests came 2.5 s and 3.0 s apart.
+- **Recommendation:** for Qwen4 35B-A3B, set `"effort": "xhigh"` under `local_servers.lmstudio`, and expect a short unit to take minutes. A `READ` paper took about 6 minutes on an M1 Max.
+- **Limits:**
+  - one run per setting;
+  - fixture units, not desk units;
+  - one reviewer's adjudication of claims outside the gold set.
+
+  Before relying on it, confirm on live units with `archive_for_eval` on.

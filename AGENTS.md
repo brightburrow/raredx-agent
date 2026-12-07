@@ -27,7 +27,7 @@ Gemini (Antigravity):
 
 Local model (MTPLX or LM Studio, headless runner only; see README "Running on a local model"):
 - `python3 scripts/run_raredx_cli.py --backend mtplx` (or `lmstudio`): one loaded model for every kind, set in `state/config.json` `local_servers`. Set its `pnp_model` to the model really reading (e.g. `qwen3.8-27b`).
-- Accuracy is not measured: start with `EXTRACT`/`REVIEW` at `warmup` and compare archived answers with a Claude baseline before `VERIFY` or `READ` (0.80 cliff).
+- Qwen4 35B-A3B on LM Studio: use `"effort": "xhigh"`. It matched Sonnet medium on the offline kits there, but made wrong `READ` claims at its default `high`; see `docs/RESULTS.md` "Local model". For any other local model, start with `EXTRACT`/`REVIEW` at `warmup` and compare archived answers with a Claude baseline before `VERIFY` or `READ` (0.80 cliff).
 
 - **Avoid:** `xhigh`/`max`/`Extra` effort (token burn + over-extrapolation risk), `Hydrogen Low/Medium`, and Antigravity `Orchestrator` mode for standard short-passage loops.
 - Always set `PNP_MODEL` to the model actually doing the reading (never misreport it).

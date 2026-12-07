@@ -140,7 +140,7 @@ Before you rely on it:
 
 - **Context:** `READ` papers run up to about 15k tokens, plus the rubric and tool turns. Give the model at least 32k of context, 64k for `READ`. LM Studio often loads models with a small default context, so set it when loading.
 - **Memory:** MTPLX's Qwen 3.8 27B packs need a Mac with 32 GB or more (Optimized Quality: 36 GB); Qwen 3.5 4B/9B run in 16 GB but are much weaker readers.
-- **Accuracy is not measured yet.** The [READ model test](docs/RESULTS.md#read-model-test-2026-12-03) found even Haiku unsafe for `READ`, and `VERIFY` and `READ` stop paying below 0.80. Start with `EXTRACT` and `REVIEW` at `--level warmup`, keep `archive_for_eval` on, and compare the archived answers with a Claude baseline (`benchmark.py diff-eval`) before running `VERIFY` or `READ` locally.
+- **Accuracy depends on the effort level.** [Qwen4 35B-A3B on LM Studio](docs/RESULTS.md#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07) matched Sonnet medium on the offline kits at `xhigh`, but at its default `high` it made 5 wrong `READ` claims of 33. `VERIFY` and `READ` stop paying below 0.80. Use `xhigh` for that model, and for any other local model, start with `EXTRACT` and `REVIEW` at `--level warmup`. Keep `archive_for_eval` on, and compare the archived answers with a Claude baseline (`benchmark.py diff-eval`) before running `VERIFY` or `READ` locally.
 - Tool calling needs a model trained for it (Qwen 3.x, Gemma, Llama 3.x, Mistral). If a model writes the draft as text instead of calling `build_answer`, the runner checks that text as the draft, and nudges the model up to twice before giving the unit back.
 
 ---
@@ -197,8 +197,9 @@ Short version below; the full write-ups, tables and limits are in [docs/RESULTS.
 | [Claude, routing (17 offline units)](docs/RESULTS.md#claude-offline-token-test-2026-12-03) | The zero-token fast paths and Haiku for LINK cut Sonnet-medium cost by 27% with no loss in accuracy. Sonnet high everywhere cost 42% more and Opus everywhere 120% more, for at most half a unit more correct. |
 | [Claude, this workflow vs. plain Sonnet + join.txt](docs/RESULTS.md#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03) | Same 17 units on a local fake desk: half the cost ($0.45 vs. $0.90) and 81% fewer tokens, 17 of 17 correct after the READ rubric fix, and no desk 429s. |
 | [READ model test (8 papers)](docs/RESULTS.md#read-model-test-2026-12-03) | Sonnet medium with the rubric's QUESTIONS line got 24 of 24 QUESTION pairs with no wrong claims, at a third of Opus's cost. Opus finds about twice as many claims; Haiku is not safe for READ. |
+| [Local model: Qwen4 35B-A3B on LM Studio](docs/RESULTS.md#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07) | Same two kits on an M1 Max, $0. At `xhigh`: 17/17 units, 12/12 READ QUESTION pairs, 0 wrong claims, matching Sonnet medium, but about 20× slower (56 min for 17 units, 6 min per paper). At its default `high` it made 5 wrong READ claims of 33. |
 
-All Claude tests were offline fixtures, not desk units: treat them as a guide and confirm on live units (keep `archive_for_eval` on and compare archived units).
+All Claude and local-model tests were offline fixtures, not desk units: treat them as a guide and confirm on live units (keep `archive_for_eval` on and compare archived units).
 
 ---
 
