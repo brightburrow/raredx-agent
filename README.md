@@ -124,10 +124,10 @@ python3 scripts/run_raredx_cli.py --backend lmstudio --max-units 5
 
 Set `"cli_backend": "mtplx"` (or `"lmstudio"`) in `state/config.json` to make it the default, and pick the backend in the dashboard's **Backend** menu. Settings live under `local_servers` in `state/config.json`:
 
-- `model`: the model id sent to the server. MTPLX answers with its one loaded model whatever the name, so `"mtplx"` is fine. For LM Studio, leave it empty to use the model that is loaded, or name one (`qwen/qwen3.6-27b`).
+- `model`: the model id sent to the server. MTPLX answers with its one loaded model whatever the name, so `"mtplx"` is fine. For LM Studio, leave it empty to use the model that is loaded, or name one (`qwen/qwen4-35b-a3b`). If LM Studio has more than one chat model loaded (a small helper model can sit beside the big one), the runner will not guess: name the model here or with `--model`.
 - `pnp_model`: what the desk is told as `PNP_MODEL` (join.txt: "the model you are, with its version"). Set it, e.g. `"qwen3.8-27b"`. Left empty, the runner makes one from the model id the server reports (publisher prefix and `mtplx-` removed, then rare.sh's rule: letters, digits, `.`, `-`, `_`, at most 40). A `--model` override always reports that model instead.
 - `effort`: sent as `reasoning_effort`; empty uses the model's own default (thinking on, for Qwen 3.x). If the server rejects it, the runner asks again without it.
-- `max_tokens` (default 16384), optional `temperature`, `base_url` (another port or host), and `api_key_env` (the name of an environment variable that holds a key, for a server you started with `--api-key`; default `RAREDX_LOCAL_API_KEY`). Requests to `localhost`/`127.0.0.1` never go through a proxy.
+- `max_tokens` (default 16384), optional `temperature`, `base_url` (another port or host: LM Studio's Developer tab shows the port it really uses, which is not always 1234), and `api_key_env` (the name of an environment variable that holds a key, for a server you started with `--api-key`; default `RAREDX_LOCAL_API_KEY`). Requests to `localhost`/`127.0.0.1` never go through a proxy.
 - `cli_routing_mtplx` / `cli_routing_lmstudio` can override `model`, `effort` or `pnp_model` per kind, but most Macs hold one model at a time, so one model for every kind is the default.
 
 How a local run differs from a Claude run:

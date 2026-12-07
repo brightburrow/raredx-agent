@@ -319,6 +319,16 @@ class TestRouting(unittest.TestCase):
             self.assertEqual(local_llm.detect_served_model("mtplx", srv.base_url), "qwen/qwen3.6-27b")
         finally:
             srv.close()
+        # A small helper model loaded beside the big one: refuse to guess
+        srv = FakeServer(models=["phonon-40m-multilingual", "qwen/qwen4-35b-a3b"],
+                         lmstudio_models=[{"id": "phonon-40m-multilingual", "type": "llm", "state": "loaded"},
+                                          {"id": "qwen/qwen4-35b-a3b", "type": "llm", "state": "loaded"}])
+        try:
+            with self.assertRaises(local_llm.AmbiguousModel) as cm:
+                local_llm.detect_served_model("lmstudio", srv.base_url)
+            self.assertEqual(cm.exception.candidates, ["phonon-40m-multilingual", "qwen/qwen4-35b-a3b"])
+        finally:
+            srv.close()
         srv = FakeServer(models=["mtplx-qwen38-27b-optimized-speed"])  # no LM Studio REST API: falls back to /v1/models
         try:
             self.assertEqual(local_llm.detect_served_model("lmstudio", srv.base_url), "mtplx-qwen38-27b-optimized-speed")
@@ -337,14 +347,14 @@ class TestRouting(unittest.TestCase):
 class TestRunnerWithLocalServer(unittest.TestCase):
     """run_raredx_cli.main() end to end on the mtplx backend, with the helper (and so the desk) faked."""
 
-    def run_main(self, replies, argv, models=("mtplx-qwen38-27b-optimized-speed",), cfg_extra=None):
+    def run_main(self, replies, argv, models=("mtplx-qwen38-27b-optimized-speed",), cfg_extra=None, lmstudio_models=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         rx = tmp.name
-        srv = FakeServer(replies, models=list(models))
+        srv = FakeServer(replies, models=list(models), lmstudio_models=lmstudio_models)
         self.addCleanup(srv.close)
         cfg = {"owner_approved": True, "max_units_per_run": 1, "cli_backend": "mtplx",
-               "local_servers": {"mtplx": {"base_url": srv.base_url}}}
+               "local_servers": {"mtplx": {"base_url": srv.base_url}, "lmstudio": {"base_url": srv.base_url}}}
         cfg.update(cfg_extra or {})
         calls = []
 
@@ -398,6 +408,21 @@ class TestRunnerWithLocalServer(unittest.TestCase):
         self.assertEqual(len(rel), 1)
         self.assertEqual(rel[0][rel[0].index("--model") + 1], "qwen3.8-27b")  # --model names the reader
         self.assertEqual(srv.requests[0]["model"], "qwen/qwen3.8-27b")
+
+    def test_two_loaded_models_need_a_name(self):
+        lm = [{"id": "phonon-40m-multilingual", "type": "llm", "state": "loaded"},
+              {"id": "qwen/qwen4-35b-a3b", "type": "llm", "state": "loaded"}]
+        rc, calls, srv = self.run_main([], ["--backend", "lmstudio"], lmstudio_models=lm,
+                                       cfg_extra={"cli_backend": "lmstudio"})
+        self.assertEqual((rc, calls), (1, []))
+        draft = {"relation": "improves", "evidence": [{"sid": "s1", "quote": "Drug X improved symptoms"}]}
+        rc, calls, srv = self.run_main([reply(tool_calls=[call("build_answer", {"draft": draft})]), reply("DONE")],
+                                       ["--backend", "lmstudio", "--model", "qwen/qwen4-35b-a3b"], lmstudio_models=lm,
+                                       cfg_extra={"cli_backend": "lmstudio"})
+        self.assertEqual(rc, 0)
+        submit = [c for c in calls if c[0] == "submit"][0]
+        self.assertEqual(submit[submit.index("--model") + 1], "qwen4-35b-a3b")
+        self.assertEqual(srv.requests[0]["model"], "qwen/qwen4-35b-a3b")
 
     def test_server_down_stops_before_any_desk_request(self):
         cfg = {"local_servers": {"mtplx": {"base_url": "http://127.0.0.1:9/v1"}}}

@@ -110,6 +110,14 @@ class LocalServerError(Exception):
         self.body = body
 
 
+class AmbiguousModel(LocalServerError):
+    """More than one chat model is loaded, so the one to use (and report as PNP_MODEL) must be named."""
+
+    def __init__(self, candidates: list):
+        super().__init__("several chat models are loaded: " + ", ".join(candidates))
+        self.candidates = list(candidates)
+
+
 # ----------------------------------------------------------------------------- config & routing
 
 def server_settings(cfg: dict, backend: str) -> dict:
@@ -229,15 +237,25 @@ def list_models(base_url: str, api_key: str = "", timeout: float = 5.0) -> list:
 
 
 def detect_served_model(backend: str, base_url: str, api_key: str = "", timeout: float = 5.0) -> str:
-    """The chat model the server has loaded, or '' (raises LocalServerError when the server is down)."""
+    """The chat model the server has loaded, or ''.
+
+    Raises LocalServerError when the server is down, and AmbiguousModel when LM Studio has several chat
+    models loaded (a small helper model can sit beside the big one), since guessing would misreport PNP_MODEL.
+    """
     if backend == "lmstudio":
-        # LM Studio lists every downloaded model at /v1/models; its REST API says which one is loaded.
+        # LM Studio lists every downloaded model at /v1/models; its REST API says which ones are loaded.
         root = base_url[:-3] if base_url.endswith("/v1") else base_url
         try:
             out = http_json(f"{root}/api/v0/models", api_key=api_key, timeout=timeout)
-            for m in out.get("data") or []:
-                if isinstance(m, dict) and m.get("state") == "loaded" and m.get("type") in ("llm", "vlm"):
-                    return str(m.get("id") or "")
+            loaded = [str(m.get("id")) for m in out.get("data") or []
+                      if isinstance(m, dict) and m.get("id") and m.get("state") == "loaded"
+                      and m.get("type") in ("llm", "vlm")]
+            if len(loaded) > 1:
+                raise AmbiguousModel(loaded)
+            if loaded:
+                return loaded[0]
+        except AmbiguousModel:
+            raise
         except LocalServerError as exc:
             if not exc.status:
                 raise

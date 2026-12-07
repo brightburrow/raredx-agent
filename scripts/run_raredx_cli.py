@@ -277,6 +277,12 @@ def main() -> int:
         local = {"settings": settings, "api_key": local_llm.api_key_for(settings), "served": "", "error": ""}
         try:
             local["served"] = local_llm.detect_served_model(backend, settings["base_url"], local["api_key"])
+        except local_llm.AmbiguousModel as exc:
+            # Fine when every kind names its model (or --model does); otherwise the run must not guess.
+            if not (args.model or all(r.get("model") for r in routing.values())):
+                local["ambiguous"] = True
+                local["error"] = (f"{exc}. Name the one to use in state/config.json "
+                                  f"local_servers.{backend}.model, or pass --model")
         except local_llm.LocalServerError as exc:
             local["error"] = str(exc)
 
@@ -309,8 +315,11 @@ def main() -> int:
     if is_local:
         label = local_llm.PRESETS[backend]["label"]
         if local["error"]:
-            print(f"Error: the {label} server is not answering at {local['settings']['base_url']} "
-                  f"({local['error']}). {local_llm.PRESETS[backend]['start_hint']}", file=sys.stderr)
+            if local.get("ambiguous"):
+                print(f"Error: {label} at {local['settings']['base_url']}: {local['error']}.", file=sys.stderr)
+            else:
+                print(f"Error: the {label} server is not answering at {local['settings']['base_url']} "
+                      f"({local['error']}). {local_llm.PRESETS[backend]['start_hint']}", file=sys.stderr)
             return 1
         if not (args.model or local["served"] or all(r.get("model") for r in routing.values())):
             print(f"Error: {label} has no chat model loaded. {local_llm.PRESETS[backend]['start_hint']}", file=sys.stderr)
