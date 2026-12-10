@@ -38,6 +38,8 @@ The runner takes one task at a time. The reader gets the ask, the ids and the pa
 - runs `og check`, with one repair turn if the build or the check refuses;
 - submits the answer, or drops the task with a reason.
 
+With LM Studio, start its server (`lms server start --port 1235`) and load the model with a long idle limit (`lms load qwen/qwen4-35b-a3b --context-length 65536 --ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
+
 Leases on rd are about 10 minutes and cannot be renewed, so each reader turn is cut to fit the lease (a slow local model may not fit). When `og next` times out, the runner picks a takeable task from `og board` and takes it with `og take`.
 
 The run stops on og's stop answers, when the reader fails twice in a row, at `--max-units`, or when `state/stop_requested` exists. The default reader is `claude-sonnet-5-5` at `medium`. Set `og_routing.claim` in `state/config.json` to change it.

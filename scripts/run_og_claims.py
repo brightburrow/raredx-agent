@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -79,7 +80,16 @@ def repair_prompt(problem: str) -> str:
             + problem[:3000] + "\nPROBLEM>>>\nReply with the whole corrected JSON object, or `RELEASE: <why>`.")
 
 
-# ---- readers -------------------------------------------------------------------------------------------------------
+# ---- readers ---------------------------------------------------------------------------------------------------------
+
+def reader_dir() -> str:
+    """An empty folder outside the repo for the Claude reader to run in.
+
+    Claude Code loads CLAUDE.md (and the AGENTS.md it imports) from the folder it runs in and every folder above it.
+    In the repo that is about 3K tokens of workspace rules on every reader turn, none of which a reader needs.
+    """
+    return tempfile.mkdtemp(prefix="raredx-reader-")
+
 
 class ClaudeReader:
     def __init__(self, claude_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str):
@@ -90,8 +100,8 @@ class ClaudeReader:
 
     def ask(self, prompt: str, first: bool) -> tuple:
         status, reply, usage, self.session = claude_cli.invoke_claude(
-            self.claude_bin, prompt, self.model, self.effort, self.system, [], [], self.cwd, self.timeout_s,
-            resume="" if first else self.session, tools="")
+            self.claude_bin, prompt, self.model, self.effort, "", [], [], self.cwd, self.timeout_s,
+            resume="" if first else self.session, tools="", system_replace=self.system, bare_context=True)
         self.usage = claude_cli.merge_claude_usage(self.usage, usage) if self.usage else usage
         return status, reply
 
@@ -204,6 +214,15 @@ def held_tasks() -> list:
 
 # ---- the run -------------------------------------------------------------------------------------------------------
 
+def find_claude(given: str = "") -> str:
+    """The claude to run: --claude-bin, else claude on PATH, else state/bin/claude. Exits before any take when none."""
+    for c in (given, shutil.which("claude") or "", os.path.join(WORKSPACE, "state", "bin", "claude")):
+        if c and (shutil.which(c) or (os.path.isfile(c) and os.access(c, os.X_OK))):
+            return c
+    raise SystemExit("Claude Code (claude) was not found on PATH or in state/bin: install it, sign in, or pass "
+                     "--claude-bin. No task was taken.")
+
+
 def make_reader(args, cfg: dict, backend: str) -> tuple:
     """(reader, pnp_model): the reader, and the model id og reports as OG_MODEL."""
     with open(RUBRIC_PATH, "r", encoding="utf-8") as f:
@@ -215,8 +234,9 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
         model = claude_cli.resolve_model(args.model or route["model"])
         if not claude_cli.is_claude_model(model):
             raise SystemExit(f"--backend claude needs a Claude model, not {model!r}")
-        claude_bin = args.claude_bin or shutil.which("claude") or "claude"
-        return ClaudeReader(claude_bin, model, args.effort or route.get("effort") or "medium", rubric, timeout_s, WORKSPACE), model
+        claude_bin = find_claude(args.claude_bin)
+        return ClaudeReader(claude_bin, model, args.effort or route.get("effort") or "medium", rubric, timeout_s,
+                            reader_dir()), model
     s = local_llm.server_settings(cfg, backend)
     model = args.model or s["model"] or local_llm.detect_served_model(backend, s["base_url"], local_llm.api_key_for(s))
     pnp = s["pnp_model"] or local_llm.clean_pnp_model(model)
