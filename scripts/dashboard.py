@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local dashboard for the claim runner (hub version 2, OpenGoat og): start and stop runs, follow the live log,
+"""Local dashboard for the claim runner (OpenGoat og, hub rd): start and stop runs, follow the live log,
 and see every task in state/run_log.jsonl with its tokens and cost.
 
     python3 scripts/dashboard.py            # then open http://127.0.0.1:8765
@@ -11,14 +11,13 @@ wrappers in helper.py, one task in hand at a time, the task limit, og's stop ans
 rule of its own: only one runner at a time, including runners started from a terminal.
 
 Stopping:
-  - "Stop after this unit" writes state/stop_requested; the runner finishes the task in hand and ends.
+  - "Stop after this task" writes state/stop_requested; the runner finishes the task in hand and ends.
   - "Stop now" ends the runner and its model call, then gives back any task still held through the paced
     `helper.py og-drop`, so no lease is left to run out.
 """
 
 import argparse
 import datetime
-import glob
 import json
 import os
 import re
@@ -41,7 +40,7 @@ DASH_DIR = os.path.join(STATE_DIR, "dashboard")
 RUNS_DIR = os.path.join(DASH_DIR, "runs")
 RUNS_INDEX = os.path.join(DASH_DIR, "runs.json")
 RUNNER_PY = os.path.join(SCRIPTS_DIR, "run_og_claims.py")
-RUNNER_NAMES = ("run_og_claims.py", "run_raredx_cli.py")  # the old runner too: one runner at a time
+RUNNER_NAMES = ("run_og_claims.py",)  # one runner at a time
 HELPER_PY = os.path.join(SCRIPTS_DIR, "helper.py")
 PAGE_PATH = os.path.join(SCRIPTS_DIR, "dashboard.html")
 
@@ -289,7 +288,7 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
 
 
 class Runner:
-    """At most one run_raredx_cli.py process, started and watched by this dashboard."""
+    """At most one run_og_claims.py process, started and watched by this dashboard."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -640,7 +639,7 @@ def serve(port: int, open_browser: bool) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Local dashboard for scripts/run_raredx_cli.py (127.0.0.1 only)")
+    ap = argparse.ArgumentParser(description="Local dashboard for scripts/run_og_claims.py (127.0.0.1 only)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="Open the page in the default browser")
     args = ap.parse_args()

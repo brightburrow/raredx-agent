@@ -6,7 +6,7 @@ A self-contained, model-switch-safe workspace for contributing claim tasks to th
 
 - `AGENTS.md` — always-on workspace rules, loaded by Antigravity and by Claude Code through `CLAUDE.md`.
 - `CLAUDE.md`, `.claude/settings.json`, `.claude/skills/raredx-worker` — Claude Code entry points: imports `AGENTS.md`, permission rules, and the shared skill.
-- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`) and the claim rubric (`references/claim-rubric.md`). `compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
+- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`) and the claim rubric (`references/claim-rubric.md`).
 - `scripts/run_og_claims.py` — the claim runner. Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
 - `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `check-og`, `stats`.
 - `scripts/og_desk.py` — runs `og --json`, maps its exit codes, ends the run on og's stop answers.
@@ -17,7 +17,7 @@ A self-contained, model-switch-safe workspace for contributing claim tasks to th
 - `scripts/upstream_pin.json` — the og version and rd rules version a person last checked.
 - `state/config.example.json` — template; copy to `state/config.json` (gitignored).
 - `state/run_log.jsonl`, `state/og/` — local run log and held tasks (gitignored).
-- Retired with the old desk, kept for their tests and results: `scripts/run_raredx_cli.py`, `scripts/benchmark.py replay`, the unit commands in `helper.py`.
+- `scripts/benchmark.py` — token units (WTU) and API-equivalent cost from run logs or Antigravity transcripts.
 
 ## How to Run
 

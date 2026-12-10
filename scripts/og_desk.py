@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Desk layer for OpenGoat's og tool (hub version 2), which replaced rare.sh on 7 Dec 2026.
+"""Desk layer for OpenGoat's og tool: every request the agent makes to the rd hub.
 
 og is the only client the hub serves now. It signs in, takes a task with a lease, checks an answer file on this
 machine, hands it in, and gives a task back. This module drives og through its --json mode, so every answer is one
@@ -17,7 +17,7 @@ What this module never does: read or print ~/.opengoat/key or the account token 
 (og say/msg/milestone), or sign in. Sign-in is a person's step: `og auth login`.
 
 Every og command that reaches the hub is paced through helper.pace_desk(), so at most one request leaves this
-machine every 3.5 s across processes, as with rare.sh.
+machine every 3.5 s across processes.
 """
 
 import json

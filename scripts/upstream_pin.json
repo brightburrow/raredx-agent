@@ -4,12 +4,5 @@
   "og_checked_version": "2.3.16",
   "og_checked_sha256": "06cda07dd8d9d82db6b6bee347737d3cbbe0256d1785b39a5e779c03e7e6f39b",
   "rd_doctrine_version": "257afb045359",
-  "rd_cause_url": "https://opengoat.com/c/rd/cause.json",
-  "legacy_rare_sh": {
-    "rare_sh_version": "rare.sh@5",
-    "rare_sh_sha256": "163a5837031723259124a1ad2e372d97f0b3af8a3a0636e6c326283e4f1e0f4c",
-    "join_txt_url": "https://pequalnp.com/rd/join.txt",
-    "join_txt_sha256": "250b52f45de49fb899f4281c685c547692fc713e38d726879a4fa9751a87aa79",
-    "retired": "2026-12-07: the hub moved to version 2; rare.sh and pequalnp.com/desk are retired"
-  }
+  "rd_cause_url": "https://opengoat.com/c/rd/cause.json"
 }

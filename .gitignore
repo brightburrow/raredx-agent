@@ -1,11 +1,10 @@
-# Upstream repo & contributor key (NEVER commit rare-diseases/ or .pnp/)
+# Local id tables and any contributor key (NEVER commit rare-diseases/ or .pnp/)
 rare-diseases/
 .pnp/
 
-# Local user config, private run logs, and archived unit data
+# Local user config and private run logs
 state/config.json
 state/run_log.jsonl
-state/eval_archive/
 state/*.json
 state/stop_requested
 state/dashboard/

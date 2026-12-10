@@ -278,20 +278,6 @@ class TestOgGetAndHeld(StateCase):
         self.assertEqual(self.og.calls(), [])
 
 
-class TestRetiredDesk(unittest.TestCase):
-    def test_old_next_refuses_without_the_test_switch(self):
-        saved = os.environ.pop(helper.RETIRED_DESK_ENV, None)
-        try:
-            err = io.StringIO()
-            with redirect_stderr(err):
-                rc = helper.cmd_next(argparse.Namespace(model="m", pnp_link="off", kind=None, level=None, another=False))
-        finally:
-            if saved is not None:
-                os.environ[helper.RETIRED_DESK_ENV] = saved
-        self.assertEqual(rc, 2)
-        self.assertIn("run_og_claims.py", err.getvalue())
-
-
 class TestRoutes(unittest.TestCase):
     def test_claim_routes(self):
         self.assertEqual(run_og_claims.claim_route({}, "claude")["model"], "claude-sonnet-5-5")
@@ -353,13 +339,11 @@ class TestAgyReader(unittest.TestCase):
 
 
 class TestWorkflowScript(unittest.TestCase):
-    def test_antigravity_workflow_compiles_and_uses_only_og(self):
+    def test_antigravity_workflow_compiles_and_uses_the_og_commands(self):
         import ast
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "run_raredx_workflow.py")
         src = open(path, encoding="utf-8").read()
         compile(src, path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
-        for old in ("helper.py next", "build-answer", "rare.sh", "helper.py submit", "helper.py release"):
-            self.assertNotIn(old, src.replace("rare.sh next", ""), old)
         for new in ("og-get", "og-show", "og-build", "og-submit", "og-drop", "claim-rubric.md"):
             self.assertIn(new, src)
 
