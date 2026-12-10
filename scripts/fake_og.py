@@ -68,7 +68,8 @@ def main(argv):
             if t not in taken:
                 take = _load(os.path.join(kit, "tasks", t + ".json"), {})
                 take["closure_dir"] = os.path.join(kit, "closure")
-                until = int(time.time() * 1000) + 30 * 60 * 1000
+                lease_s = int(os.environ.get("FAKE_OG_LEASE_S") or 600)  # rd's leases were about 600 s on 10 Dec
+                until = int(time.time() * 1000) + lease_s * 1000
                 take["lease"] = {"until": until}
                 take.setdefault("pack", {})["lease"] = {"until": until}
                 taken[t] = {"model": os.environ.get("OG_MODEL", ""), "at": time.time()}
@@ -84,6 +85,7 @@ def main(argv):
             with open(os.path.join(kit, "dropped.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps({"task": task, "why": why, "model": os.environ.get("OG_MODEL", "")}) + "\n")
             taken[task]["done"] = "dropped"
+            taken[task]["done_at"] = time.time()
             _save(taken_path, taken)
             out({"ok": True, "verb": "drop", "task": task})
         path = args[2] if len(args) > 2 else ""
@@ -99,6 +101,7 @@ def main(argv):
             _save(os.path.join(kit, "submitted", task + ".json"),
                   {"answer": json.loads(data.decode("utf-8")), "model": os.environ.get("OG_MODEL", "")})
             taken[task]["done"] = "submitted"
+            taken[task]["done_at"] = time.time()
             _save(taken_path, taken)
             out({"ok": True, "verb": "submit", "task": task, "stage": "sealed"})
         try:

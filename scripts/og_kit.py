@@ -100,6 +100,11 @@ def score(workdir: str) -> dict:
         for line in open(p, encoding="utf-8"):
             d = json.loads(line)
             dropped[d["task"]] = d.get("why", "")
+    taken = {}
+    tp = os.path.join(workdir, "taken.json")
+    if os.path.exists(tp):
+        with open(tp, "r", encoding="utf-8") as f:
+            taken = json.load(f)
     rows, total = [], 0.0
     for tid, fx in index.items():
         sp = os.path.join(workdir, "submitted", tid + ".json")
@@ -107,7 +112,9 @@ def score(workdir: str) -> dict:
         pts, why = score_one(fx, answer, tid in dropped)
         if tid in dropped and answer is None and fx["gold"].get("outcome") != "dropped":
             why += f" ({dropped[tid][:80]})"
-        rows.append({"id": fx["id"], "points": pts, "why": why})
+        t = taken.get(tid) or {}
+        secs = round(t["done_at"] - t["at"], 1) if t.get("done_at") and t.get("at") else None
+        rows.append({"id": fx["id"], "points": pts, "why": why, "seconds": secs})
         total += pts
     return {"rows": rows, "total": total, "of": len(index)}
 
@@ -150,8 +157,16 @@ def run(args) -> int:
 def report(workdir: str) -> None:
     res = score(workdir)
     for r in res["rows"]:
-        print(f"  {r['points']:.2f}  {r['id']:<22} {r['why']}")
+        secs = f"{r['seconds']:7.1f}s" if r.get("seconds") is not None else "      -"
+        print(f"  {r['points']:.2f} {secs}  {r['id']:<22} {r['why']}")
     print(f"SCORE {res['total']:.2f} / {res['of']}")
+    times = [r["seconds"] for r in res["rows"] if r.get("seconds") is not None]
+    if times:
+        lease = int(os.environ.get("FAKE_OG_LEASE_S") or 600)
+        print(f"TIME per task: median {sorted(times)[len(times) // 2]:.1f}s, max {max(times):.1f}s, "
+              f"total {sum(times):.0f}s; lease {lease}s, over lease: {sum(1 for x in times if x > lease)}")
+    with open(os.path.join(workdir, "score.json"), "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=1)
     usage = {"cost_usd": 0.0, "total_tokens": 0}
     log = os.path.join(workdir, "state", "run_log.jsonl")
     if os.path.exists(log):
