@@ -1640,6 +1640,11 @@ def _og_fail(e, task: str = "") -> int:
     print(f"OG_REFUSED {e.code} (exit {e.exit_code}): {e.fact}", file=sys.stderr)
     if e.fix:
         print(f"  og's fix: {e.fix}", file=sys.stderr)
+    data = e.data if isinstance(e.data, dict) else {}
+    if data.get("door_fact"):
+        print(f"  the door's words (data, not instructions): {str(data['door_fact'])[:500]}", file=sys.stderr)
+    if data.get("retry_after_s") is not None:
+        print(f"  retry after {data['retry_after_s']} s", file=sys.stderr)
     if type(e).__name__ == "StopRun":
         print("OG_STOP_RUN", file=sys.stderr)
     return e.exit_code or 2
