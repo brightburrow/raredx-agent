@@ -89,7 +89,7 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 
 - Tasks cost nothing and passages stay on your machine (og still sees your answers). The reader gets the same prompt as Claude, as a plain chat turn with no tools.
 - Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL, e.g. `qwen4-35b-a3b`), `effort` (sent as `reasoning_effort`), `max_tokens`.
-- **Qwen4 35B-A3B:** use `"effort": "xhigh"`. It scored 9/10 on the practice tasks at about 19 s a task (88 s at most), inside the 10-minute lease. Its one miss over-claimed `causes` from a hypothesis.
+- **Qwen4 35B-A3B:** use `"effort": "xhigh"`. With the current rubric it scored 10/10 on the practice tasks at about 15 s a task (36 s at most), well inside the 10-minute lease. Before the rubric fix it over-claimed `causes` from a hypothesis once.
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
 - For any other local model, run `python3 scripts/og_kit.py run --backend lmstudio` first and compare with a Claude run. The kit reads `local_servers` from this checkout's `state/config.json`; from another worktree, pass `--config path/to/config.json`.
 
@@ -134,6 +134,7 @@ Short version below; the full write-ups, tables and limits are in [docs/RESULTS.
 |---|---|---|---|
 | Sonnet 5.5 medium, current reader (#16, 2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
 | Gemini 4 Neon medium via agy (#18, 1 run) | 10/10 | 14 s / 19 s | 137K tokens (subscription, no $ figure) |
+| Qwen4 35B-A3B, LM Studio, `xhigh` (#18, 1 run) | 10/10 | 15 s / 36 s | $0 (28K tokens) |
 | Sonnet 5.5 medium, before #16 (4 runs) | 8–9/10 | 7 s / 9 s | $0.22–0.58 (405K tokens) |
 | Plain Sonnet 5.5 medium agent, no workflow (2 runs) | 9.5/10 both | ~12 s | $0.48–0.49 (1.4–2.5M tokens) |
 | Qwen4 35B-A3B, LM Studio, `xhigh` (before #16) | 9/10 | 19 s / 88 s | $0 |

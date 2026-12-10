@@ -30,7 +30,7 @@ The hub runs through OpenGoat's `og` tool and hands out **claim** tasks. The old
 |---|---|---|---|
 | `claude` (default) | `claude-sonnet-5-5` at `medium` (`og_routing.claim`) | `claude-sonnet-5-5` | 10/10 twice, ~5 s and ~$0.006 a task |
 | `agy` | `gemini-4-neon` at `medium` (`og_routing.claim_agy`) | `gemini-4-neon-medium` | 10/10 once, ~14 s and ~14K tokens a task |
-| `lmstudio` / `mtplx` | the loaded model (`local_servers`); Qwen4 35B-A3B at `xhigh` | `local_servers.<b>.pnp_model` | Qwen4 xhigh 9/10, ~19 s a task, $0 |
+| `lmstudio` / `mtplx` | the loaded model (`local_servers`); Qwen4 35B-A3B at `xhigh` | `local_servers.<b>.pnp_model` | Qwen4 xhigh 10/10 with the current rubric, ~15 s a task, $0 |
 
 - Avoid `xhigh`/`max`/`Extra` effort on cloud models: these are short passages, and more thinking mostly over-reads. Qwen4 is the exception (its default `high` over-claimed on full papers).
 - The Antigravity workflow uses the model selected in the app; pass the same id as `pnp_model`.
