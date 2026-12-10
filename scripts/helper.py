@@ -1584,10 +1584,46 @@ def og_load_take(task: str) -> dict:
     return _load_json(og_take_path(task), {}) or {}
 
 
+def og_answer_path(task: str) -> str:
+    return os.path.join(OG_STATE_DIR, f"{task}.answer.json")
+
+
+def og_draft_path(task: str) -> str:
+    return os.path.join(OG_STATE_DIR, f"{task}.draft.json")
+
+
 def og_forget(task: str) -> None:
-    for p in (og_take_path(task),):
+    for p in (og_take_path(task), og_answer_path(task), og_draft_path(task)):
         if os.path.exists(p):
             os.remove(p)
+
+
+def og_answer_file(task: str, given: str = "") -> str:
+    """The file og checks and hands in: the one named, else the answer og-build wrote, else the take's file."""
+    if given:
+        return given
+    if os.path.exists(og_answer_path(task)):
+        return og_answer_path(task)
+    return str(og_load_take(task).get("file") or "")
+
+
+def og_take_task(kind: str, model: str, level: str = "", wait_s: int = 0) -> dict:
+    """Take one task (og next, or og wait), save the take, and give back an unexpected kind. Returns the task view.
+    Raises og_desk errors (NothingToDo when the board has nothing for this account)."""
+    og = _og()
+    take = og.wait(wait_s, model) if wait_s else og.next_task(kind, model, level)
+    view = og.task_view(take)
+    os.makedirs(OG_STATE_DIR, exist_ok=True)
+    _save_json(og_take_path(view["task"]), take)
+    if kind and view["kind"] != kind:
+        # og took something other than what was asked: give it back rather than guess at its schema
+        try:
+            og.drop(view["task"], f"this client answers {kind} tasks only", model)
+            append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, model, "released", "unexpected kind")
+        finally:
+            og_forget(view["task"])
+        view["unexpected_kind"] = True
+    return view
 
 
 def _og_meta(task: str) -> tuple:
@@ -1609,36 +1645,93 @@ def _og_fail(e, task: str = "") -> int:
 def cmd_og_next(args: argparse.Namespace) -> int:
     og = _og()
     try:
-        take = og.wait(args.wait, args.model) if args.wait else og.next_task(args.kind, args.model, args.level)
+        view = og_take_task(args.kind, args.model, args.level, args.wait)
     except og.NothingToDo as e:
         print(f"OG_NOTHING {e.fact}")
         return 4
     except og.OgError as e:
         return _og_fail(e)
-    view = og.task_view(take)
-    os.makedirs(OG_STATE_DIR, exist_ok=True)
-    _save_json(og_take_path(view["task"]), take)
-    if view["kind"] != (args.kind or view["kind"]):
-        # og took something other than what was asked: give it back rather than guess at its schema
-        try:
-            og.drop(view["task"], f"this client answers {args.kind} tasks only", args.model)
-            append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, args.model, "released", "unexpected kind")
-        except og.OgError as e:
-            _og_fail(e)
-        og_forget(view["task"])
+    if view.get("unexpected_kind"):
         print(f"OG_UNEXPECTED_KIND {view['task']} {view['kind']}")
         return 2
-    left = int(og.lease_seconds_left(take))
+    left = int(og.lease_seconds_left(og_load_take(view["task"])))
     print(f"OG_TASK {view['task']} {view['kind']} price={view['price']} lease_s={left} file={view['file']}")
+    return 0
+
+
+def _og_claim():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import og_claim
+    return og_claim
+
+
+def og_claim_context(task: str, context_bytes: int = 1500) -> tuple:
+    """(take, source bytes, context) of a held claim task."""
+    take = og_load_take(task)
+    if not take:
+        raise ValueError(f"no saved take for {task}: take it with og-next first")
+    source = _og().source_bytes(take)
+    return take, source, _og_claim().claim_context(take, source, context_bytes)
+
+
+def cmd_og_show(args: argparse.Namespace) -> int:
+    og = _og()
+    try:
+        _, _, ctx = og_claim_context(args.task, args.context)
+    except (ValueError, og.OgError) as e:
+        print(f"OG_SHOW_ERROR {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(ctx, ensure_ascii=False, indent=1) if args.json else _og_claim().prompt_view(ctx))
+    return 0
+
+
+def og_build(task: str, draft: dict, allow_dose: bool = False) -> tuple:
+    """Build and write the answer of a held claim task. Returns (answer path, answer, warnings); raises ValueError."""
+    og = _og()
+    take = og_load_take(task)
+    if not take:
+        raise ValueError(f"no saved take for {task}: take it with og-next first")
+    kind = og.task_view(take)["kind"]
+    if kind != "claim":
+        raise ValueError(f"og-build answers claim tasks only; {task} is {kind!r}")
+    answer, warnings = _og_claim().build_claim(draft, take, og.source_bytes(take), allow_dose)
+    path = og_answer_path(task)
+    _og_claim().write_answer(path, answer)
+    return path, answer, warnings
+
+
+def cmd_og_build(args: argparse.Namespace) -> int:
+    og = _og()
+    try:
+        with open(args.draft, "r", encoding="utf-8") as f:
+            draft = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"OG_BUILD_ERROR cannot read draft {args.draft}: {e}", file=sys.stderr)
+        return 2
+    try:
+        path, answer, warnings = og_build(args.task, draft, args.allow_dose)
+    except (ValueError, og.OgError) as e:
+        print(f"OG_BUILD_ERROR\n{e}", file=sys.stderr)
+        return 1
+    for w in warnings:
+        print(f"WARNING: {w}", file=sys.stderr)
+    print(json.dumps(answer, ensure_ascii=False))
+    print(f"OG_BUILT {args.task} {path}")
+    if not args.check:
+        return 0
+    try:
+        og.check(args.task, path, args.model)
+    except og.OgError as e:
+        return _og_fail(e, args.task)
+    print(f"OG_PASS {args.task}")
     return 0
 
 
 def cmd_og_check(args: argparse.Namespace) -> int:
     og = _og()
-    take = og_load_take(args.task)
-    f = args.file or take.get("file") or ""
+    f = og_answer_file(args.task, args.file)
     if not f:
-        print(f"OG_NO_FILE: no answer file named for {args.task}", file=sys.stderr)
+        print(f"OG_NO_FILE: no answer file for {args.task}: run og-build or name one", file=sys.stderr)
         return 2
     try:
         res = og.check(args.task, f, args.model)
@@ -1653,10 +1746,9 @@ def cmd_og_check(args: argparse.Namespace) -> int:
 def cmd_og_submit(args: argparse.Namespace) -> int:
     og = _og()
     kind, level, points = _og_meta(args.task)
-    take = og_load_take(args.task)
-    f = args.file or take.get("file") or ""
+    f = og_answer_file(args.task, args.file)
     if not f:
-        print(f"OG_NO_FILE: no answer file named for {args.task}", file=sys.stderr)
+        print(f"OG_NO_FILE: no answer file for {args.task}: run og-build or name one", file=sys.stderr)
         return 2
     try:
         res = og.submit(args.task, f, args.model)
@@ -1846,6 +1938,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_oc.add_argument("file", nargs="?", default="")
     p_oc.add_argument("--model", required=True)
     p_oc.set_defaults(func=cmd_og_check)
+
+    p_osh = sub.add_parser("og-show", help="A held claim task as the reader sees it: ask, ids and the passage, framed as data")
+    p_osh.add_argument("task")
+    p_osh.add_argument("--context", type=int, default=1500, help="Bytes of source shown before and after the passage")
+    p_osh.add_argument("--json", action="store_true")
+    p_osh.set_defaults(func=cmd_og_show)
+
+    p_ob = sub.add_parser("og-build", help="Quote-only claim draft -> the answer file (exact UTF-8 offsets, schema, rd rules, dose guard)")
+    p_ob.add_argument("task")
+    p_ob.add_argument("draft")
+    p_ob.add_argument("--allow-dose", action="store_true", help="Owner-approved only: a checked false positive of the dose guard")
+    p_ob.add_argument("--check", action="store_true", help="Then run og check on it (a door request: needs --model)")
+    p_ob.add_argument("--model", default="")
+    p_ob.set_defaults(func=cmd_og_build)
 
     p_os = sub.add_parser("og-submit", help="og submit <task> [<file>] after a passing og check; logs and forgets the task")
     p_os.add_argument("task")
