@@ -18,6 +18,7 @@
       "Bash(python3 scripts/helper.py og-check *)",
       "Bash(python3 scripts/helper.py og-show *)",
       "Bash(python3 scripts/helper.py og-build *)",
+      "Bash(python3 scripts/og_kit.py *)",
       "Bash(python3 scripts/helper.py check-og*)"
     ],
     "ask": [
@@ -27,6 +28,7 @@
       "Bash(*rare.sh unlink*)",
       "Bash(*rare.sh forget-me*)",
       "Bash(python3 scripts/helper.py og-next *)",
+      "Bash(python3 scripts/helper.py og-take *)",
       "Bash(python3 scripts/helper.py og-submit *)",
       "Bash(python3 scripts/helper.py og-drop *)",
       "Bash(*og auth*)",
@@ -60,6 +62,7 @@
       "Bash(og papercut*)",
       "Bash(og pnp forecast*)",
       "Bash(*/og next*)",
+      "Bash(*/og take*)",
       "Bash(*/og submit*)",
       "Bash(*/og drop*)"
     ]

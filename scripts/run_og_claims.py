@@ -38,6 +38,7 @@ DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
 RETRY_WAITS_S = (30, 60, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
+LEASE_MARGIN_S = 45  # time kept for building, og check and og submit after the reader's turn
 
 READER_NOTE = """You are the reader for one claim task. You have no tools: answer from the text in this message.
 The runner owns the hub: it builds your answer's byte offsets, checks it, and hands it in or gives it back.
@@ -143,6 +144,12 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print) -> st
     first = True
     problem = ""
     for attempt in range(2):
+        # leases are short (about 10 minutes on rd, with no renewal): a reader turn must end before the lease does
+        left = og_desk.lease_seconds_left(take) - LEASE_MARGIN_S
+        if left < MIN_LEASE_S:
+            drop(task, "lease too short to read" if first else "lease too short for a repair turn", model, reader.usage)
+            return "dropped"
+        reader.timeout_s = min(reader.timeout_s, left) if getattr(reader, "timeout_s", None) else left
         status, reply = reader.ask(prompt if first else repair_prompt(problem), first)
         first = False
         if status != "SUCCESS":
@@ -216,6 +223,27 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
     return LocalReader(s, model, args.effort or s["effort"], rubric, timeout_s), pnp
 
 
+BOARD_TAKES = 4
+
+
+def take_from_board(pnp_model: str, log=print):
+    """Take one takeable claim task from og board (fewest holders first), trying at most BOARD_TAKES ids."""
+    try:
+        ids = og_desk.takeable(og_desk.board(pnp_model), "claim", BOARD_TAKES)
+    except (og_desk.DoorClosed, og_desk.RetryLater, og_desk.Refused) as e:
+        log(f"Board: {e.code} ({e.fact[:120]})")
+        return None
+    for tid in ids:
+        try:
+            return helper.og_take_task("claim", pnp_model, task=tid)
+        except og_desk.Refused as e:  # race-cap: the task has its readers; try the next one
+            log(f"Take {tid[:12]}: {e.code}")
+        except (og_desk.DoorClosed, og_desk.RetryLater) as e:
+            log(f"Take {tid[:12]}: {e.code}")
+            return None
+    return None
+
+
 def take_next(pnp_model: str, level: str, wait_s: int, log=print):
     """A task view, or None when the run should end (nothing to do, or the door stayed closed)."""
     for i in range(len(RETRY_WAITS_S) + 1):
@@ -232,6 +260,11 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print):
                 log("Still nothing to do.")
                 return None
         except (og_desk.DoorClosed, og_desk.RetryLater) as e:
+            # og next waits on the door's choice and has run past og's 30 s limit on rd since 9 Dec, while og take
+            # answers in seconds: pick from the board instead
+            view = take_from_board(pnp_model, log)
+            if view is not None:
+                return view
             if i == len(RETRY_WAITS_S):
                 log(f"The door stayed closed ({e.code}): {e.fact}. Ending the run.")
                 return None
@@ -264,6 +297,7 @@ def main(argv=None) -> int:
         return 2
     max_units = args.max_units or int(cfg.get("max_units_per_run") or 5)
     reader, pnp_model = make_reader(args, cfg, backend)
+    base_timeout = getattr(reader, "timeout_s", None) or claude_cli.parse_timeout_s(args.timeout)
     print(f"Claim runner: backend={backend} model={pnp_model} max_units={max_units}")
     stop_requested()  # a stop asked for before this run started does not apply to it
 
@@ -280,6 +314,7 @@ def main(argv=None) -> int:
                 continue
             print(f"[{done + 1}/{max_units}] Held task {task}")
             reader.usage = {}
+            reader.timeout_s = base_timeout
             r = work_one(task, reader, pnp_model, args.context_bytes)
             counts[r] = counts.get(r, 0) + 1
             done += 1
@@ -294,6 +329,7 @@ def main(argv=None) -> int:
                 continue
             print(f"[{done + 1}/{max_units}] Claim {view['task']} (price {view['price']})")
             reader.usage = {}
+            reader.timeout_s = base_timeout
             r = work_one(view["task"], reader, pnp_model, args.context_bytes)
             print(f"  -> {r}")
             counts[r] = counts.get(r, 0) + 1

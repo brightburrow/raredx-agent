@@ -214,6 +214,16 @@ class TestHelperOgCommands(OgCase):
         self.assertEqual(rc, 3)
         self.assertEqual(self.log()[-1]["action"], "withdrawn")
 
+    def test_take_a_chosen_task(self):
+        self.og.answer("take", {"ok": True, "verb": "take", "task": self.task, "file": "/tmp/answer.json",
+                                "lease": {"until": 9_999_999_999_999}, "pack": {"kind": "claim", "price": 3, "level": 0, "ask": {"plain": "q?"}}})
+        rc = helper.cmd_og_next(argparse.Namespace(model="m", kind="claim", level="", wait=0, task=self.task))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.og.calls()[-1]["argv"][:2], ["take", self.task])
+        self.assertTrue(os.path.exists(helper.og_take_path(self.task)))
+        with self.assertRaises(og_desk.Refused):
+            og_desk.take("not-a-task")
+
     def test_an_unexpected_kind_is_given_back(self):
         rc = self.take(kind="digest")
         self.assertEqual(rc, 2)
