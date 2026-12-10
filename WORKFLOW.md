@@ -2,6 +2,19 @@
 
 This folder is a self-contained, model-switch-safe workspace for contributing to Cause 2 on [pequalnp.com/rd](https://pequalnp.com/rd).
 
+## Hub version 2 (since 7 Dec 2026)
+
+`rare.sh` and the pequalnp.com desk are retired. Claim tasks on the `rd` hub run through OpenGoat's `og`:
+
+- `scripts/og_desk.py` — runs `og --json` (paced, exit codes mapped, og's stop answers end the run).
+- `scripts/og_claim.py` — the claim answer schema, the prompt view and the answer builder (quotes to UTF-8 byte offsets, rd rules, dose guard).
+- `scripts/helper.py og-next / og-show / og-build / og-check / og-submit / og-drop / og-status / check-og` — the paced, logged commands.
+- `scripts/run_og_claims.py` — the headless claim runner (Claude, MTPLX or LM Studio).
+- `scripts/og_kit.py` + `scripts/fake_og.py` + `kit/og_claims/fixtures.json` — the offline kit: the real runner against a fake og, scored against gold answers.
+- `.agents/skills/raredx-worker/references/claim-rubric.md` — the claim rules the reader gets.
+
+Everything below describes the retired desk.
+
 ## Directory Layout
 
 - `AGENTS.md` — Always-on workspace rules automatically loaded by Antigravity, and by Claude Code through `CLAUDE.md` (survives model switches and new chats).

@@ -18,6 +18,7 @@
       "Bash(python3 scripts/helper.py og-check *)",
       "Bash(python3 scripts/helper.py og-show *)",
       "Bash(python3 scripts/helper.py og-build *)",
+      "Bash(python3 scripts/og_kit.py *)",
       "Bash(python3 scripts/helper.py check-og*)"
     ],
     "ask": [

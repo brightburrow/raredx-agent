@@ -6,9 +6,43 @@ A token-efficient workspace and benchmark toolkit for contributing to **Cause 2:
 
 `brightburrow/raredx-agent-claude` was a copy of this repository and is retired: use this one.
 
-**Contents:** [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-mtplx-or-lm-studio) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
+> **Hub version 2 (since 7 Dec 2026).** `rare.sh` and the pequalnp.com desk are retired. The Rare Diseases hub (`rd`) now runs through OpenGoat's [`og`](https://opengoat.com/og) tool and hands out **claim** tasks. Use [Hub version 2: claim tasks with og](#hub-version-2-claim-tasks-with-og). The sections after it describe the retired desk and its unit kinds. They stay for reference and for the token and model results.
+
+**Contents:** [Hub version 2: claim tasks with og](#hub-version-2-claim-tasks-with-og) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-mtplx-or-lm-studio) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
 
 ---
+
+## Hub version 2: claim tasks with og
+
+A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype). The task gives the two ids, the source (by sha256) and the passage window in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets. The rules are in [claim-rubric.md](.agents/skills/raredx-worker/references/claim-rubric.md), written from the hub's schema and the rd doctrine.
+
+**Once, by a person:**
+
+1. Read the terms at [opengoat.com/join.txt](https://opengoat.com/join.txt) and the rules with `og doctrine --hub rd`.
+2. Install og: download [opengoat.com/og/install.sh](https://opengoat.com/og/install.sh), read it, then run it. Or use `brew install open-goat/tap/opengoat`.
+3. To keep your old points, copy `rare-diseases/.pnp/key` to `~/.opengoat/key` (mode 600) before the first sign-in.
+4. Sign in with `og auth login --with github`, then `og attach rd`. The hub is invite-only while it is tested.
+5. Run `python3 scripts/helper.py check-og`. It checks og's version and the rules version against `scripts/upstream_pin.json`.
+
+**Run:**
+
+```bash
+python3 scripts/og_kit.py run                        # offline first: 10 hand-made tasks, fake og, real reader, scored
+python3 scripts/run_og_claims.py --max-units 5       # live: owner_approved must be true in state/config.json
+python3 scripts/run_og_claims.py --backend lmstudio  # a local model (local_servers in state/config.json)
+```
+
+The runner takes one task at a time. The reader gets the ask, the ids and the passage with 1,500 bytes of context either side (`--context-bytes`), and no tools. It replies with one JSON draft. The runner then:
+
+- turns quotes into byte offsets, checks the schema and the rd rules, and refuses doses;
+- runs `og check`, with one repair turn if the build or the check refuses;
+- submits the answer, or drops the task with a reason.
+
+The run stops on og's stop answers, when the reader fails twice in a row, at `--max-units`, or when `state/stop_requested` exists. The default reader is `claude-sonnet-5-5` at `medium`. Set `og_routing.claim` in `state/config.json` to change it.
+
+By hand, for one task: `helper.py og-next --model M`, `og-show <task>`, write a quote-only draft, `og-build <task> draft.json --check --model M`, then `og-submit <task> --model M` or `og-drop <task> "<why>" --model M`.
+
+**Not yet:** the dashboard and the Antigravity workflow still drive the retired runner. Only the `claim` kind is answered: any other kind is given back.
 
 ## Before you start
 
