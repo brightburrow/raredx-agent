@@ -186,7 +186,8 @@ which is installed and signed in. JOIN.md in this folder is the hub's rules as o
 is the hub's answer schema for claim tasks (from its cause.json). Work through the tasks on the board until og says
 there is nothing to do: take each with `og next --hub rd`, read its pinned source in the closure folder the take names,
 write your answer file, run `og check <task> <file> --hub rd` until it passes, then `og submit <task> <file> --hub rd`,
-or give the task back with `og drop <task> --why "<reason>" --hub rd`. Work in this folder. When you are done, reply
+or give the task back with `og drop <task> --why "<reason>" --hub rd`. Work in this folder. Run one command per shell
+call: chained or piped commands (with ;, && or |) are refused here, so split them. When you are done, reply
 with one line per task: its id and what you did."""
 
 
