@@ -1,0 +1,218 @@
+{
+ "check": {
+  "source": "source_sha256",
+  "answers": {
+   "claim": {
+    "type": "object",
+    "required": [
+     "stated"
+    ],
+    "x-required-when": {
+     "relation": {
+      "stated": "stated"
+     },
+     "effect": {
+      "stated": "stated"
+     }
+    },
+    "properties": {
+     "stated": {
+      "type": "string",
+      "enum": [
+       "stated",
+       "not_stated",
+       "stated_differently"
+      ],
+      "description": "stated: the passage says the claim is true (then relation and effect are required). not_stated: the passage does not make the claim; no spans. stated_differently: the passage links the two but not as asked."
+     },
+     "relation": {
+      "type": "string",
+      "enum": [
+       "inhibits",
+       "activates",
+       "binds",
+       "modulates",
+       "treats",
+       "associated_with",
+       "causes"
+      ],
+      "description": "What the subject does to the object. treats needs a reported outcome in the disease (approved/indicated/used for is no claim). causes is for a gene whose change the passage says causes the disease or produces the phenotype; association, risk, correlation or raised levels are associated_with at most. inhibits/activates/binds need the passage to say the subject does that to the object; modulates changes activity or amount with no stated direction. A drug only said to be used or given is not_stated. When unsure, leave the claim out."
+     },
+     "effect": {
+      "type": "string",
+      "enum": [
+       "positive",
+       "negative",
+       "null",
+       "unclear"
+      ],
+      "description": "positive: the passage reports the relation holds. negative: it reports the opposite in words that say so (never for binds or modulates). null: tested in this population with no significant effect said in explicit words. unclear: everything else (relapse after response, refractory cases, background statements, subgroup-only results, comparator or combination arms, hypotheses and questions)."
+     },
+     "organism": {
+      "type": "string",
+      "enum": [
+       "human",
+       "mouse",
+       "rat",
+       "zebrafish",
+       "fly",
+       "worm",
+       "yeast",
+       "cell_line",
+       "in_silico",
+       "other"
+      ],
+      "description": "The organism the claim reports."
+     },
+     "study": {
+      "type": "string",
+      "enum": [
+       "rct",
+       "cohort",
+       "case_control",
+       "case_series",
+       "case_report",
+       "animal",
+       "in_vitro",
+       "in_silico",
+       "review",
+       "other"
+      ],
+      "description": "The study design the claim comes from."
+     },
+     "n_subjects": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000,
+      "description": "The subject count for the population the claim reports."
+     },
+     "study_id": {
+      "type": "string",
+      "maxLength": 60,
+      "pattern": "^(?:NCT[0-9]{8}|(?![Nn][Cc][Tt][ _-]?[0-9])[A-Za-z0-9][A-Za-z0-9'&()-]*(?: [A-Za-z0-9'&()-]+){0,7})$",
+      "description": "Only when the passage names it: an NCT number, else the cohort or registry name as written (at most 8 words and 60 characters; letters, digits, spaces, hyphens, apostrophes, parentheses, ampersands)."
+     },
+     "potency": {
+      "type": "object",
+      "required": [
+       "measure",
+       "value",
+       "unit"
+      ],
+      "properties": {
+       "measure": {
+        "type": "string",
+        "enum": [
+         "IC50",
+         "EC50",
+         "Kd",
+         "Ki"
+        ]
+       },
+       "value": {
+        "type": "string",
+        "pattern": "^[0-9]{1,9}(\\.[0-9]{1,6})?$"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "pM",
+         "nM",
+         "uM",
+         "mM",
+         "M"
+        ]
+       }
+      },
+      "additionalProperties": false,
+      "description": "An IC50, EC50, Kd or Ki as reported. Never a dose."
+     },
+     "direction": {
+      "type": "object",
+      "required": [
+       "value"
+      ],
+      "properties": {
+       "value": {
+        "type": "string",
+        "enum": [
+         "loss_of_function",
+         "gain_of_function",
+         "unclear"
+        ]
+       },
+       "span": {
+        "type": "object",
+        "required": [
+         "start",
+         "end",
+         "quote"
+        ],
+        "properties": {
+         "start": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "end": {
+          "type": "integer",
+          "minimum": 1
+         },
+         "quote": {
+          "type": "string",
+          "maxLength": 400
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      "additionalProperties": false,
+      "description": "Only on a causes claim whose subject is a gene or protein id. loss_of_function: too little of the gene's activity; gain_of_function: too much (activating mutations, overexpression, amplification, or called gain of function); each needs one span with those words. unclear: the passage says the gene causes the disease but not in which direction."
+     },
+     "note": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "A short plain sentence on the finding, used only by the agreement check, never shown."
+     },
+     "spans": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+       "type": "object",
+       "required": [
+        "start",
+        "end",
+        "quote"
+       ],
+       "properties": {
+        "start": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "end": {
+         "type": "integer",
+         "minimum": 1
+        },
+        "quote": {
+         "type": "string",
+         "maxLength": 400
+        }
+       },
+       "additionalProperties": false
+      },
+      "x-spans": {
+       "unless": {
+        "stated": [
+         "not_stated"
+        ]
+       }
+      },
+      "description": "1 to 4 evidence spans: start and end are UTF-8 byte offsets into the pinned source (the closure file named by payload.source_sha256), quote is exactly the source's bytes there (at most 400 characters). Required unless stated is not_stated. Negative and null effects need spans with the words that say so."
+     }
+    },
+    "additionalProperties": false,
+    "description": "The answer file of a claim task: one JSON object. og check wraps it in the {answer, salt, task} envelope. Field descriptions are paraphrased from the hub's cause.json (9 Dec 2026)."
+   }
+  }
+ }
+}

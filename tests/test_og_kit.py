@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -47,10 +48,13 @@ class ScriptedReader:
 
 class TestKit(unittest.TestCase):
     def setUp(self):
+        self._env_path = os.environ.get("PATH")
         self.saved = (helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR, og_desk._pace, run_og_claims.STOP_FILE,
                       run_og_claims.make_reader, os.environ.get("RAREDX_OG"), os.environ.get("FAKE_OG_KIT"))
 
     def tearDown(self):
+        os.environ["PATH"] = self._env_path
+        os.environ.pop("OG_MODEL", None)
         (helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR, og_desk._pace, run_og_claims.STOP_FILE,
          run_og_claims.make_reader, og, kit) = self.saved
         for k, v in (("RAREDX_OG", og), ("FAKE_OG_KIT", kit)):
@@ -73,6 +77,32 @@ class TestKit(unittest.TestCase):
         self.assertNotIn("mg", json.dumps(sub["answer"]))
         self.assertEqual(sub["model"], "scripted-reader")
         self.assertIn("SCORE 4.00 / 4", out.getvalue())
+
+    def test_plain_arm_gives_the_agent_the_fake_og(self):
+        work = tempfile.mkdtemp()
+        rules = os.path.join(work, "rules.md")
+        with open(rules, "w") as f:
+            f.write("# rd rules\n")
+        fake = os.path.join(work, "claude")
+        with open(fake, "w") as f:
+            f.write(textwrap.dedent("""\
+                #!/bin/sh
+                test -f JOIN.md && test -f cause-claim.json || exit 3
+                T=$(og next --hub rd | python3 -c 'import json,sys; print(json.load(sys.stdin)["task"])')
+                og drop "$T" --why "plain test" --hub rd > /dev/null
+                echo '{"subtype": "success", "is_error": false, "result": "done", "total_cost_usd": 0.01, "num_turns": 3,
+                       "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}'
+                """))
+        os.chmod(fake, 0o755)
+        kit_dir = os.path.join(work, "kit")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["plain", "--doctrine", rules, "--claude-bin", fake, "--workdir", kit_dir, "--only", "lof-causes"])
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("cost_usd=0.0100", out.getvalue())
+        dropped = [json.loads(l) for l in open(os.path.join(kit_dir, "dropped.jsonl"))]
+        self.assertEqual(dropped[0]["why"], "plain test")
+        self.assertEqual(dropped[0]["model"], "claude-sonnet-5-5")
 
     def test_score_rules(self):
         fx = {"gold": {"stated": "stated", "relation": ["causes"], "effect": ["positive"], "direction": "gain_of_function"}}
