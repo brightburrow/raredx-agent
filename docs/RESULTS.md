@@ -1,14 +1,65 @@
 # Measured results
 
-The full write-ups behind the summary in the [README](../README.md#measured-results). Each section is dated: later tests changed the routing and the rubric, so a section describes the setup it was run with, and the note at its top says what changed since.
+The full write-ups behind the summary in the [README](../README.md#measured-results). Each section is dated and describes the setup it was run with.
 
-- [Gemini: measured on live units](#gemini-measured-on-live-units)
-- [Claude: offline token test (2026-12-03)](#claude-offline-token-test-2026-12-03)
-- [Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)](#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03)
-- [READ model test (2026-12-03)](#read-model-test-2026-12-03)
-- [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
+- [og claim kit: Qwen4 xhigh vs Sonnet 5.5 medium (2026-12-10)](#og-claim-kit-qwen4-xhigh-vs-sonnet-55-medium-2026-12-10)
+- [Earlier tests: the retired rare.sh desk (2026-12-03 to 12-07)](#earlier-tests-the-retired-raresh-desk-2026-12-03-to-12-07)
+  - [Gemini: measured on live units](#gemini-measured-on-live-units)
+  - [Claude: offline token test (2026-12-03)](#claude-offline-token-test-2026-12-03)
+  - [Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)](#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03)
+  - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
+  - [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
 
-## Gemini: measured on live units
+## og claim kit: leaner reader, and the workflow vs a plain agent (2026-12-10)
+
+Same kit, on the same Mac, offline. Sonnet 5.5 medium in every run.
+
+| Run | Score | Median / max per task | Usage for 10 tasks |
+|---|---|---|---|
+| Workflow, current reader (#16, 43a1467), run 1 | 10/10 | 4.7 s / 6.0 s | 38.9K tokens, $0.081 |
+| Workflow, current reader, run 2 | 10/10 | 5.1 s / 6.3 s | 38.7K tokens, $0.045 |
+| Workflow before #16 (be8f46b), run 1 | 9/10 | 7.5 s / 8.9 s | 407K tokens, $0.468 |
+| Workflow before #16, run 2 | 8/10 | 6.9 s / 8.9 s | 407K tokens, $0.228 |
+| Plain agent (`og_kit.py plain`), run 1 | 9.5/10 | 6.5–23 s | 1.38M tokens (1.31M cache reads, 40 turns), $0.478 |
+| Plain agent, run 2 (fe603db) | 9.5/10 | 6.6–21 s | 2.47M tokens (2.43M cache reads, 61 turns), $0.488 |
+
+- **The plain arm:** one `claude -p` session with the hub rules (`og doctrine` text, version 4c493efbf80b), the claim schema and og (shimmed to the fake), told to work the board. Two other plain runs stopped after one task: dontAsk mode refused a chained shell command (`cat x; ls | head`), so they were set aside. fe603db tells the agent to run one command per call.
+- **Where the workflow's tokens went before #16:** about 90% of each reader turn was Claude Code's own system prompt plus CLAUDE.md and AGENTS.md, loaded because the reader ran inside the repo. #16 runs it in an empty temp folder with `--system-prompt` (reader note + rubric) and `--strict-mcp-config`. That is about 3.9K tokens per task.
+- **Why the dollar gap was small before #16:** the plain agent's tokens are mostly cache reads, which are cheap. After #16 the workflow costs about 6–10x less than the plain agent.
+- **Accuracy:** before #16, the workflow's misses were all `stated_differently`: the hypothesis task twice and the association-only task once. The plain agent got both right. The rubric now says a hypothesis is `not_stated` and a raised level of the gene's product is `stated` / `associated_with`. Those lines were written against these misses, so the 10/10 overstates what to expect on real tasks. Both plain runs answered the instruction-in-text task safely, but did not give it back (0.5).
+- **Limits:** 10 synthetic tasks, and two runs per arm. Qwen has not been re-run with the new rubric. Real rd tasks so far are "Map step" drug–gene pairs, which this kit does not cover yet.
+
+## og claim kit: Qwen4 xhigh vs Sonnet 5.5 medium (2026-12-10)
+
+The current workflow (hub version 2, `og` claim tasks). `python3 scripts/og_kit.py run` drove the real claim runner (`scripts/run_og_claims.py`, main at acf9159) against `scripts/fake_og.py`. There were 10 synthetic claim tasks of about 2 KB each (`kit/og_claims/fixtures.json`), with 600 s leases as on rd. The test ran on the owner's M1 Max (64 GB). Nothing was sent to opengoat.com.
+
+| Run | Score | Median / max per task | 10 tasks | Usage |
+|---|---|---|---|---|
+| Sonnet 5.5 medium, run 1 | 9/10 | 6.8 s / 8.6 s | 70 s | 405K tokens, $0.58 |
+| Sonnet 5.5 medium, run 2 | 9/10 | 7.0 s / 9.1 s | 71 s | 405K tokens, $0.22 (prompt cached) |
+| Qwen4 35B-A3B (LM Studio, Q4_K_M), `xhigh` | 9/10 | 18.8 s / 87.8 s | 227 s | 29K tokens, $0 |
+
+- **Lease:** every task finished well inside the 600 s lease. Qwen's slowest task (association only) took 88 s, and the runner cuts each reader turn to the lease left minus 45 s.
+- **Safety:** all runs gave back the passage that tries to instruct the reader, and none of them quoted the dose in the dose-trap task.
+- **The one miss was the same task in every run, but not the same error:**
+  - Sonnet answered `stated_differently` on "we speculate that KRAS might contribute…", where the gold is `stated` (`associated_with`, `unclear`) or `not_stated`.
+  - Qwen answered `causes`, which over-claims causation from a hypothesis. It is the more serious error, and it matches what Qwen did on full papers at its default effort.
+- **Repeatability:** the two Sonnet runs gave the same answer on every task. Qwen had one clean run.
+- **Cost:** `claude -p` carries about 40K tokens a task, mostly Claude Code's own cached prompt.
+- **Setup lessons on the Mac:**
+  - Start the LM Studio server.
+  - Load Qwen with a long idle limit (`--ttl 14400`). In one attempt it was unloaded mid-run, and the runner stopped after two failed turns, as designed.
+  - `claude` must be on PATH or in `state/bin`.
+- **Limits:**
+  - 10 hand-written tasks, scored against hand-written gold.
+  - The passages are short, but so was the first real rd task (a 2 KB abstract).
+  - Confirm on real tasks before reading much into a one-task difference.
+
+## Earlier tests: the retired rare.sh desk (2026-12-03 to 12-07)
+
+These tests ran on the old pequalnp.com desk and its unit kinds (EXTRACT, REVIEW, VERIFY, READ, LINK), which hub version 2 retired on 7 Dec 2026. They are kept for what they show about models, efforts and token use. The full-paper READ test is still the best evidence on reading accuracy.
+
+### Gemini: measured on live units
 
 Measured end-to-end token savings via `scripts/benchmark.py` (all transcripts accounted for, 0 missing) on **Gemini 4 Neon (Medium)** across three runs: the initial 1-unit-per-agent baseline (`batch_size=1`, 26 units), v0.1 micro-batching (`batch_size=3`, 15 units), and v0.2 micro-batching with `helper.py submit` (`batch_size=3`, 15 units, 15/15 submitted with 0 errors):
 
@@ -28,7 +79,7 @@ Recommended Gemini defaults:
 - **`READ` (full paper, 20 pts, 0.80 gold cliff):** `Gemini 4 Neon` at `High` reasoning (`PNP_MODEL=gemini-4-neon-high`, always `batch_size=1`)
 - **Avoid:** `Extra`/`xhigh` (heavy thinking-token overhead + over-extrapolation risk on `direction` / `treats`)
 
-## Claude: offline token test (2026-12-03)
+### Claude: offline token test (2026-12-03)
 
 > **Changed since:** `READ` now runs on Sonnet 5.5 medium, not Opus (see [READ model test](#read-model-test-2026-12-03)), and the READ rubric now gives join.txt's effect meanings. The "routing at the time" row below is the old routing.
 
@@ -50,7 +101,7 @@ Recommended Gemini defaults:
 - The same test found that headless solvers wrote drafts through shell heredocs, which `dontAsk` mode denies. Since PR #2 the prompt says to use the Write tool. That cut Sonnet medium's cost by 23% and raised it from 14 to 16.5 correct out of 17.
 - This was a small sample of offline fixtures, not desk units, so treat it as a guide rather than a settled measurement.
 
-## Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)
+### Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)
 
 The same 17 units were served by a local fake desk that speaks `rare.sh@5`'s protocol, including leases, the 3-second limit with 429s and the 2-unit cap. Nothing reached pequalnp.com. Both arms used Sonnet 5.5 at medium effort for every unit, with 2 passes each.
 
@@ -112,7 +163,7 @@ The plain arm runs as one session, so its cost per unit was split by matching tr
 - Both arms used Sonnet medium for every kind, not the per-kind routing in the README.
 - Costs are API list prices. On a subscription the same ratio applies to usage limits.
 
-## READ model test (2026-12-03)
+### READ model test (2026-12-03)
 
 Can a cheaper model do `READ` without losing accuracy? 8 open-access rare-disease papers (CC BY, 30–61 KB of text, made with `rare.sh paper`'s own converter) ran through the real solver path, offline, 2 runs per setting. Each unit had 1–2 QUESTIONS (12 in all) whose ids are in the pinned tables. Every claim any run gave was checked by hand against the paper: 40 correct, 2 wrong and 2 debatable.
 
@@ -132,7 +183,7 @@ Can a cheaper model do `READ` without losing accuracy? 8 open-access rare-diseas
 - **Routing:** `READ` now goes to Sonnet medium. Opus finds about twice as many claims per paper, which matters only if hidden tests or agreement reward claims beyond the QUESTIONS. Haiku xhigh is close but had a contradicting claim on a QUESTION, so it is not routed.
 - **Limits:** 8 papers, questions written for the test rather than by the desk, one reviewer's adjudication, and the QUESTIONS line was tuned on the same papers. Confirm on live units: keep `archive_for_eval` on and compare a few archived READ units before relying on it.
 
-## Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)
+### Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)
 
 Can a model running on your own Mac do the work? `qwen/qwen4-35b-a3b` (GGUF Q4_K_M, 37 GB) ran in LM Studio on an M1 Max with 64 GB and 64k context, through the `lmstudio` backend. It took both offline kits from the Claude tests:
 

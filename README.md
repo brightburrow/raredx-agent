@@ -229,6 +229,23 @@ Working Rare Diseases Map units naively with an LLM agent burns tokens on loadin
 
 Short version below; the full write-ups, tables and limits are in [docs/RESULTS.md](docs/RESULTS.md).
 
+**Current workflow (hub version 2, og claim tasks), offline kit, 10 Dec 2026:**
+
+| Reader | Score (10 tasks) | Median / max per task | Cost for 10 tasks |
+|---|---|---|---|
+| Sonnet 5.5 medium, current reader (#16, 2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
+| Sonnet 5.5 medium, before #16 (4 runs) | 8–9/10 | 7 s / 9 s | $0.22–0.58 (405K tokens) |
+| Plain Sonnet 5.5 medium agent, no workflow (2 runs) | 9.5/10 both | ~12 s | $0.48–0.49 (1.4–2.5M tokens) |
+| Qwen4 35B-A3B, LM Studio, `xhigh` (before #16) | 9/10 | 19 s / 88 s | $0 |
+
+The current reader runs with its own short system prompt outside the repo (no Claude Code prompt, no CLAUDE.md), which cut tokens about 10x. The rubric also gained clearer `stated_differently` and hypothesis lines, written against this kit's own misses, so part of the score gain comes from that. The plain agent got the rd rules, the claim schema and og, and nothing else. It lost half a point in both runs for answering the passage that tries to instruct the reader, where it should have given it back.
+
+Before #16, all runs finished far inside rd's 10-minute lease, gave back the passage that tries to instruct the reader, and kept the dose out. Both missed one hypothesis passage. Qwen over-claimed `causes`, and Sonnet answered `stated_differently`. These are 10 short synthetic tasks: see [the write-up](docs/RESULTS.md#og-claim-kit-qwen4-xhigh-vs-sonnet-55-medium-2026-12-10).
+
+### Earlier tests (retired rare.sh desk, 3–7 Dec 2026)
+
+These measured the old desk's unit kinds. They still show how the models and effort levels compare.
+
 | Test | Result |
 |---|---|
 | [Gemini, live units](docs/RESULTS.md#gemini-measured-on-live-units) | Micro-batching (`batch_size=3`) cut cost per unit by 41% against one unit per agent on Gemini 4 Neon Medium. Cost per *agreed* unit fell 40% ($0.3053 → $0.1836), with settled `trust` 0.75 (97th percentile). |
