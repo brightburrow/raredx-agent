@@ -393,6 +393,30 @@ class TestRunner(StateCase):
         self.assertIn('"submitted": 1', out.getvalue())
 
 
+class TestFindClaude(unittest.TestCase):
+    def test_missing_claude_stops_before_any_take(self):
+        saved = (run_og_claims.WORKSPACE, os.environ.get("PATH"))
+        run_og_claims.WORKSPACE = tempfile.mkdtemp()
+        os.environ["PATH"] = run_og_claims.WORKSPACE
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                run_og_claims.find_claude("")
+            self.assertIn("No task was taken", str(cm.exception))
+            b = os.path.join(run_og_claims.WORKSPACE, "state", "bin")
+            os.makedirs(b)
+            with open(os.path.join(b, "claude"), "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(b, "claude"), 0o755)
+            self.assertEqual(run_og_claims.find_claude(""), os.path.join(b, "claude"))
+        finally:
+            run_og_claims.WORKSPACE, os.environ["PATH"] = saved[0], saved[1]
+
+    def test_claude_that_cannot_run_is_an_error_not_a_crash(self):
+        import claude_cli
+        status, reply, _, _ = claude_cli.invoke_claude("/nonexistent/claude", "p", "sonnet", "", "", [], [], ".", 5)
+        self.assertEqual(status, "ERROR")
+
+
 class TestNoToolsClaudeTurn(unittest.TestCase):
     def test_empty_tools_turns_every_tool_off(self):
         import claude_cli

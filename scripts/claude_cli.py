@@ -195,6 +195,8 @@ def invoke_claude(
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "TIMEOUT", "timeout", {}, resume
+    except OSError as e:  # claude missing or not runnable: an error the runner can act on, not a crash mid-lease
+        return "ERROR", f"claude could not run ({type(e).__name__})", {}, resume
     try:
         env_out = json.loads(proc.stdout)
     except ValueError:

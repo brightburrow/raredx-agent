@@ -204,6 +204,15 @@ def held_tasks() -> list:
 
 # ---- the run -------------------------------------------------------------------------------------------------------
 
+def find_claude(given: str = "") -> str:
+    """The claude to run: --claude-bin, else claude on PATH, else state/bin/claude. Exits before any take when none."""
+    for c in (given, shutil.which("claude") or "", os.path.join(WORKSPACE, "state", "bin", "claude")):
+        if c and (shutil.which(c) or (os.path.isfile(c) and os.access(c, os.X_OK))):
+            return c
+    raise SystemExit("Claude Code (claude) was not found on PATH or in state/bin: install it, sign in, or pass "
+                     "--claude-bin. No task was taken.")
+
+
 def make_reader(args, cfg: dict, backend: str) -> tuple:
     """(reader, pnp_model): the reader, and the model id og reports as OG_MODEL."""
     with open(RUBRIC_PATH, "r", encoding="utf-8") as f:
@@ -215,7 +224,7 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
         model = claude_cli.resolve_model(args.model or route["model"])
         if not claude_cli.is_claude_model(model):
             raise SystemExit(f"--backend claude needs a Claude model, not {model!r}")
-        claude_bin = args.claude_bin or shutil.which("claude") or "claude"
+        claude_bin = find_claude(args.claude_bin)
         return ClaudeReader(claude_bin, model, args.effort or route.get("effort") or "medium", rubric, timeout_s, WORKSPACE), model
     s = local_llm.server_settings(cfg, backend)
     model = args.model or s["model"] or local_llm.detect_served_model(backend, s["base_url"], local_llm.api_key_for(s))
