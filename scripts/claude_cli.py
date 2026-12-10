@@ -94,8 +94,8 @@ def build_claude_cmd(
            "--permission-mode", "dontAsk"]
     if effort:
         cmd += ["--effort", effort]
-    if tools:
-        cmd += ["--tools", tools]
+    if tools is not None:
+        cmd += ["--tools", tools]  # "" turns every built-in tool off
     if system_append:
         cmd += ["--append-system-prompt", system_append]
     if resume:
@@ -186,9 +186,11 @@ def invoke_claude(
     cwd: str,
     timeout_s: float,
     resume: str = "",
+    tools: str = SOLVER_TOOLS,
 ) -> tuple:
-    """Run one headless turn. Returns (status, reply, usage, session_id); status is SUCCESS, ERROR or TIMEOUT."""
-    cmd = build_claude_cmd(claude_bin, prompt, model, effort, system_append, allowed, disallowed, resume)
+    """Run one headless turn. Returns (status, reply, usage, session_id); status is SUCCESS, ERROR or TIMEOUT.
+    tools="" runs the turn with no tools at all (a reader that answers in text)."""
+    cmd = build_claude_cmd(claude_bin, prompt, model, effort, system_append, allowed, disallowed, resume, tools)
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:

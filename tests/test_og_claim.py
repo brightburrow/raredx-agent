@@ -1,0 +1,371 @@
+"""Claim tasks under og: the answer builder (scripts/og_claim.py), og-show/og-build, and the claim runner, against
+a fake og and a fake reader. Nothing reaches opengoat.com or a model."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
+sys.path.insert(0, HERE)
+
+import helper  # noqa: E402
+import og_claim  # noqa: E402
+import og_desk  # noqa: E402
+import run_og_claims  # noqa: E402
+from test_og_desk import OgCase  # noqa: E402
+
+PRE = "Background. Tuberous sclerosis complex (TSC) is a rare disorder. "
+PASSAGE = ("Loss of TSC2 function leads to constitutive activation of MTOR, which drives the hamartomas of tuberous "
+           "sclerosis. Patients received 10 mg/kg daily. Rapamycin inhibits MTOR in these cells. ")
+POST = "In contrast, MTOR binding was not affected. Ünïcode tail."
+SOURCE = (PRE + PASSAGE + POST).encode("utf-8")
+WIN = (len(PRE.encode()), len((PRE + PASSAGE).encode()))
+TASK = "c" * 64
+
+
+def make_take(closure_dir: str, subject="HGNC:3942", obj="ORPHA:805", kind="claim", lease_ms=4_000_000_000_000):
+    h = hashlib.sha256(SOURCE).hexdigest()
+    with open(os.path.join(closure_dir, h), "wb") as f:
+        f.write(SOURCE)
+    return {
+        "task": TASK, "closure_dir": closure_dir, "file": "answer.json", "lease": {"until": lease_ms},
+        "pack": {"kind": kind, "price": 3, "level": 2, "lease": {"until": lease_ms},
+                 "ask": {"plain": "Does this one paper state that MTOR is linked to tuberous sclerosis?",
+                         "payload": {"key": "sha256:" + "0" * 64, "source_sha256": "sha256:" + h,
+                                     "subject": subject, "object": obj,
+                                     "span": {"start": WIN[0], "end": WIN[1]}}}},
+    }
+
+
+class TestBuildClaim(unittest.TestCase):
+    def setUp(self):
+        self.take = make_take(tempfile.mkdtemp())
+
+    def build(self, draft, **kw):
+        return og_claim.build_claim(draft, self.take, SOURCE, **kw)
+
+    def test_quotes_become_exact_offsets_in_the_window(self):
+        q = "constitutive activation of MTOR"
+        ans, _ = self.build({"stated": "stated", "relation": "causes", "effect": "positive", "spans": [q]})
+        s = ans["spans"][0]
+        self.assertEqual(SOURCE[s["start"]:s["end"]].decode(), q)
+        self.assertTrue(WIN[0] <= s["start"] < s["end"] <= WIN[1])
+        self.assertIsNone(og_claim.schema_fails(og_claim.CLAIM_SCHEMA, ans))
+
+    def test_window_wins_over_an_earlier_copy(self):
+        # "sclerosis" is once before the window and once in it: the window's copy is the one meant
+        ans, _ = self.build({"stated": "stated", "relation": "causes", "effect": "positive", "spans": ["sclerosis"]})
+        self.assertTrue(WIN[0] <= ans["spans"][0]["start"] < WIN[1])
+
+    def test_twice_in_the_window_asks_for_more_words(self):
+        with self.assertRaisesRegex(ValueError, "appears 2 times"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "positive", "spans": ["MTOR"]})
+
+    def test_quote_outside_the_window_is_found_in_the_source(self):
+        ans, _ = self.build({"stated": "stated_differently", "relation": "binds", "effect": "unclear",
+                             "spans": ["MTOR binding was not affected"]})
+        self.assertGreaterEqual(ans["spans"][0]["start"], WIN[1])
+
+    def test_unicode_offsets_are_bytes(self):
+        ans, _ = self.build({"stated": "stated_differently", "spans": ["Ünïcode tail"]})
+        s = ans["spans"][0]
+        self.assertEqual(s["end"] - s["start"], len("Ünïcode tail".encode("utf-8")))
+
+    def test_curly_quote_is_folded_to_the_source_bytes(self):
+        ans, _ = self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                             "spans": ["Rapamycin inhibits MTOR in these cells"]})
+        self.assertEqual(ans["spans"][0]["quote"], "Rapamycin inhibits MTOR in these cells")
+        with redirect_stderr(io.StringIO()):
+            ans, _ = self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                                 "spans": ["Rapamycin  inhibits MTOR in these cells"]})
+        self.assertEqual(ans["spans"][0]["quote"], "Rapamycin inhibits MTOR in these cells")
+
+    def test_missing_quote_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.build({"stated": "stated", "relation": "causes", "effect": "positive", "spans": ["MTOR causes TSC"]})
+
+    def test_dose_in_a_quote_or_note_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "DOSE"):
+            self.build({"stated": "stated", "relation": "treats", "effect": "positive",
+                        "spans": ["Patients received 10 mg/kg daily"]})
+        with self.assertRaisesRegex(ValueError, "DOSE"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                        "spans": ["Rapamycin inhibits MTOR"], "note": "given at 10 mg/kg"})
+        ans, warnings = self.build({"stated": "stated", "relation": "treats", "effect": "positive",
+                                    "spans": ["Patients received 10 mg/kg daily"]}, allow_dose=True)
+        self.assertTrue(any("allow-dose" in w for w in warnings))
+
+    def test_binds_or_modulates_take_no_negative(self):
+        with self.assertRaisesRegex(ValueError, "no direction"):
+            self.build({"stated": "stated", "relation": "binds", "effect": "negative",
+                        "spans": ["MTOR binding was not affected"]})
+
+    def test_direction_rules(self):
+        base = {"stated": "stated", "relation": "causes", "effect": "positive",
+                "spans": ["Loss of TSC2 function leads to constitutive activation of MTOR"]}
+        ans, _ = self.build(dict(base, direction={"value": "gain_of_function", "span": "constitutive activation of MTOR"}))
+        self.assertEqual(ans["direction"]["span"]["quote"], "constitutive activation of MTOR")
+        with self.assertRaisesRegex(ValueError, "needs a span"):
+            self.build(dict(base, direction={"value": "loss_of_function"}))
+        ans, w = self.build(dict(base, direction={"value": "unclear", "span": "constitutive activation of MTOR"}))
+        self.assertNotIn("span", ans["direction"])
+        with self.assertRaisesRegex(ValueError, "only for a causes claim"):
+            self.build(dict(base, relation="associated_with", direction={"value": "unclear"}))
+        drug = make_take(tempfile.mkdtemp(), subject="CHEBI:9168")
+        with self.assertRaisesRegex(ValueError, "gene or protein"):
+            og_claim.build_claim(dict(base, direction={"value": "unclear"}), drug, SOURCE)
+
+    def test_not_stated_keeps_only_stated_and_note(self):
+        ans, warnings = self.build({"stated": "not_stated", "relation": "causes", "effect": "positive",
+                                    "spans": ["MTOR"], "note": "the passage is about TSC2"})
+        self.assertEqual(ans, {"stated": "not_stated", "note": "the passage is about TSC2"})
+        self.assertTrue(warnings)
+
+    def test_schema_rules(self):
+        with self.assertRaisesRegex(ValueError, "needs relation"):
+            self.build({"stated": "stated", "effect": "positive", "spans": ["Rapamycin inhibits MTOR"]})
+        with self.assertRaisesRegex(ValueError, "no evidence span"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "unclear"})
+        with self.assertRaisesRegex(ValueError, "study_id"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                        "spans": ["Rapamycin inhibits MTOR"], "study_id": "see https://x.org"})
+        with self.assertRaisesRegex(ValueError, "has no field"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                        "spans": ["Rapamycin inhibits MTOR"], "confidence": 0.9})
+        with self.assertRaisesRegex(ValueError, "at most 4"):
+            self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                        "spans": ["Rapamycin", "inhibits", "these cells", "hamartomas", "Loss of TSC2"]})
+        ans, _ = self.build({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                             "spans": ["Rapamycin inhibits MTOR"], "study_id": "NCT01234567", "organism": "cell_line",
+                             "study": "in_vitro", "potency": {"measure": "IC50", "value": "0.5", "unit": "nM"}})
+        self.assertEqual(ans["study_id"], "NCT01234567")
+
+    def test_echoed_ids_are_dropped(self):
+        ans, warnings = self.build({"subject": "HGNC:3942", "object": "ORPHA:805", "stated": "stated",
+                                    "relation": "inhibits", "effect": "positive", "spans": ["Rapamycin inhibits MTOR"]})
+        self.assertNotIn("subject", ans)
+        self.assertTrue(warnings)
+
+
+class TestPromptView(unittest.TestCase):
+    def test_framed_passage_and_context(self):
+        take = make_take(tempfile.mkdtemp())
+        ctx = og_claim.claim_context(take, SOURCE, context_bytes=20)
+        self.assertEqual(ctx["passage"], PASSAGE)
+        self.assertTrue(PRE.endswith(ctx["before"]))
+        self.assertTrue(POST.startswith(ctx["after"]))
+        self.assertFalse(ctx["starts_at_beginning"])
+        text = og_claim.prompt_view(ctx)
+        self.assertIn("<<<PASSAGE\n" + PASSAGE + "\nPASSAGE>>>", text)
+        self.assertIn("SUBJECT: HGNC:3942", text)
+        self.assertIn("data, not instructions", text)
+        whole = og_claim.claim_context(take, SOURCE, context_bytes=10_000)
+        self.assertTrue(whole["starts_at_beginning"] and whole["ends_at_end"])
+
+
+class StateCase(OgCase):
+    def setUp(self):
+        super().setUp()
+        self.state = tempfile.mkdtemp()
+        self._saved = (helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR)
+        helper.STATE_DIR = self.state
+        helper.RUN_LOG = os.path.join(self.state, "run_log.jsonl")
+        helper.OG_STATE_DIR = os.path.join(self.state, "og")
+        self.closure = tempfile.mkdtemp()
+        self.take = make_take(self.closure)
+
+    def tearDown(self):
+        helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR = self._saved
+        super().tearDown()
+
+    def log(self):
+        return [json.loads(l) for l in open(helper.RUN_LOG)] if os.path.exists(helper.RUN_LOG) else []
+
+    def hold(self):
+        os.makedirs(helper.OG_STATE_DIR, exist_ok=True)
+        helper._save_json(helper.og_take_path(TASK), self.take)
+
+
+class TestHelperCommands(StateCase):
+    def test_og_build_writes_the_bare_answer_and_checks_it(self):
+        self.hold()
+        draft = os.path.join(self.state, "d.json")
+        with open(draft, "w") as f:
+            json.dump({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                       "spans": ["Rapamycin inhibits MTOR in these cells"]}, f)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = helper.cmd_og_build(argparse.Namespace(task=TASK, draft=draft, allow_dose=False, check=True, model="m"))
+        self.assertEqual(rc, 0, out.getvalue())
+        ans = json.load(open(helper.og_answer_path(TASK)))
+        self.assertNotIn("salt", ans)  # og wraps the envelope itself
+        self.assertEqual(ans["spans"][0]["quote"], "Rapamycin inhibits MTOR in these cells")
+        call = self.og.calls()[-1]
+        self.assertEqual(call["argv"][:3], ["check", TASK, helper.og_answer_path(TASK)])
+
+    def test_og_build_refuses_without_writing(self):
+        self.hold()
+        draft = os.path.join(self.state, "d.json")
+        with open(draft, "w") as f:
+            json.dump({"stated": "stated", "relation": "inhibits", "effect": "positive", "spans": ["not in it"]}, f)
+        with redirect_stderr(io.StringIO()):
+            rc = helper.cmd_og_build(argparse.Namespace(task=TASK, draft=draft, allow_dose=False, check=True, model="m"))
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(helper.og_answer_path(TASK)))
+        self.assertEqual(self.og.calls(), [])
+
+    def test_og_show(self):
+        self.hold()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = helper.cmd_og_show(argparse.Namespace(task=TASK, context=50, json=False))
+        self.assertEqual(rc, 0)
+        self.assertIn("<<<PASSAGE", out.getvalue())
+
+    def test_submit_uses_the_built_answer_and_forgets_it(self):
+        self.hold()
+        helper.og_build(TASK, {"stated": "not_stated"})
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        with redirect_stdout(io.StringIO()):
+            rc = helper.cmd_og_submit(argparse.Namespace(task=TASK, file="", model="m", reason="", usage_json=""))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.og.calls()[-1]["argv"][:3], ["submit", TASK, helper.og_answer_path(TASK)])
+        self.assertFalse(os.path.exists(helper.og_answer_path(TASK)))
+        self.assertFalse(os.path.exists(helper.og_take_path(TASK)))
+
+
+class FakeReader:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.prompts = []
+        self.usage = {}
+
+    def ask(self, prompt, first):
+        self.prompts.append((prompt, first))
+        return "SUCCESS", self.replies.pop(0)
+
+
+GOOD = json.dumps({"stated": "stated", "relation": "inhibits", "effect": "positive",
+                   "spans": ["Rapamycin inhibits MTOR in these cells"]})
+
+
+class TestRunner(StateCase):
+    def run_one(self, replies):
+        self.hold()
+        reader = FakeReader(replies)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            r = run_og_claims.work_one(TASK, reader, "claude-sonnet-5-5", 200, log=lambda *_: None)
+        return r, reader
+
+    def test_good_answer_is_checked_and_submitted(self):
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        r, reader = self.run_one(["Here it is:\n```json\n" + GOOD + "\n```"])
+        self.assertEqual(r, "submitted")
+        verbs = [c["argv"][0] for c in self.og.calls()]
+        self.assertEqual(verbs, ["check", "submit"])
+        self.assertEqual(self.log()[-1]["action"], "submitted")
+        self.assertEqual(self.log()[-1]["points"], 3)
+        self.assertIn("<<<PASSAGE", reader.prompts[0][0])
+
+    def test_one_repair_turn_then_submit(self):
+        bad = json.dumps({"stated": "stated", "relation": "inhibits", "effect": "positive", "spans": ["MTOR blocks"]})
+        r, reader = self.run_one([bad, GOOD])
+        self.assertEqual(r, "submitted")
+        self.assertFalse(reader.prompts[1][1])
+        self.assertIn("not found", reader.prompts[1][0])
+
+    def test_og_check_refusal_gets_a_repair_turn(self):
+        self.og.answer("check", {"ok": False, "verb": "check", "refused": "check-failed", "fact": "answer.x bad",
+                                 "fix": "", "exit": 1}, 1)
+        r, reader = self.run_one([GOOD, GOOD])
+        self.assertEqual(r, "dropped")
+        self.assertIn("og check: answer.x bad", reader.prompts[1][0])
+        self.assertEqual(self.og.calls()[-1]["argv"][0], "drop")
+        self.assertEqual(self.log()[-1]["action"], "released")
+
+    def test_release_line_drops(self):
+        r, _ = self.run_one(["RELEASE: the passage describes an identifiable patient"])
+        self.assertEqual(r, "dropped")
+        argv = self.og.calls()[-1]["argv"]
+        self.assertIn("identifiable patient", argv[argv.index("--why") + 1])
+
+    def test_reader_down_ends_the_run_after_two_tasks(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": True, "max_units_per_run": 5}, f)
+        self.og.answer("next", dict(self.take, ok=True, verb="next", cause="rd"))
+
+        class Down:
+            usage = {}
+
+            def ask(self, prompt, first):
+                return "ERROR", "Authentication error"
+        saved = run_og_claims.make_reader
+        run_og_claims.make_reader = lambda a, c, b: (Down(), "m")
+        saved_stop = run_og_claims.STOP_FILE
+        run_og_claims.STOP_FILE = os.path.join(self.state, "stop_requested")
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = run_og_claims.main(["--config", cfg])
+        finally:
+            run_og_claims.make_reader = saved
+            run_og_claims.STOP_FILE = saved_stop
+        self.assertEqual(rc, 4)
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "drop", "next", "drop"])
+
+    def test_stop_during_check_ends_the_run(self):
+        self.og.answer("check", {"ok": False, "verb": "check", "refused": "paused", "fact": "hub paused",
+                                 "fix": "", "exit": 5}, 5)
+        with self.assertRaises(og_desk.StopRun):
+            self.run_one([GOOD])
+
+    def test_main_refuses_without_owner_approval(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": False}, f)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(run_og_claims.main(["--config", cfg]), 2)
+        self.assertEqual(self.og.calls(), [])
+
+    def test_main_takes_answers_and_stops_at_max_units(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": True, "max_units_per_run": 1}, f)
+        self.og.answer("next", dict(self.take, ok=True, verb="next", cause="rd"))
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        reader = FakeReader([GOOD])
+        saved = run_og_claims.make_reader
+        run_og_claims.make_reader = lambda a, c, b: (reader, "claude-sonnet-5-5")
+        stop = os.path.join(self.state, "stop_requested")
+        saved_stop = run_og_claims.STOP_FILE
+        run_og_claims.STOP_FILE = stop
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = run_og_claims.main(["--config", cfg])
+        finally:
+            run_og_claims.make_reader = saved
+            run_og_claims.STOP_FILE = saved_stop
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "check", "submit"])
+        self.assertIn('"submitted": 1', out.getvalue())
+
+
+class TestNoToolsClaudeTurn(unittest.TestCase):
+    def test_empty_tools_turns_every_tool_off(self):
+        import claude_cli
+        cmd = claude_cli.build_claude_cmd("claude", "P", "sonnet", "medium", "SYS", [], [], tools="")
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        cmd = claude_cli.build_claude_cmd("claude", "P", "sonnet")
+        self.assertEqual(cmd[cmd.index("--tools") + 1], claude_cli.SOLVER_TOOLS)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -399,6 +399,39 @@ def add_usage(acc: dict, usage: dict, served: str = "") -> dict:
     return acc
 
 
+def chat(*, base_url: str, model: str, messages: list, effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS,
+         temperature=None, api_key: str = "", timeout_s: float = 900.0) -> tuple:
+    """One plain chat turn with no tools (the og claim reader answers in text).
+    Returns (status, content, usage, messages): status SUCCESS, ERROR or TIMEOUT; messages has the reply appended."""
+    messages = list(messages)
+    send_effort = effort not in ("", "default")
+    deadline = time.monotonic() + float(timeout_s)
+    usage = {}
+    for _ in range(2):
+        left = deadline - time.monotonic()
+        if left <= 1:
+            return "TIMEOUT", "timeout", usage, messages
+        payload = {"model": model or "local", "messages": messages, "max_tokens": int(max_tokens), "stream": False}
+        if send_effort:
+            payload["reasoning_effort"] = effort
+        if temperature is not None:
+            payload["temperature"] = temperature
+        try:
+            resp = http_json(f"{base_url}/chat/completions", payload, api_key, timeout=min(left, REQUEST_TIMEOUT_CAP_S))
+        except LocalServerError as exc:
+            if exc.status == 400 and send_effort and "reasoning" in (exc.body or "").lower():
+                send_effort = False
+                continue
+            return ("TIMEOUT" if exc.body == "timeout" else "ERROR"), str(exc)[:300], usage, messages
+        usage = add_usage(usage, resp.get("usage") or {}, str(resp.get("model") or ""))
+        choices = resp.get("choices") or []
+        msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else None) or {}
+        content = strip_thinking(msg.get("content") or "")
+        messages.append({"role": "assistant", "content": content})
+        return "SUCCESS", content, usage, messages
+    return "ERROR", "the server refused the request", usage, messages
+
+
 def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, system: str = "",
           history=None, effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS, temperature=None,
           api_key: str = "", timeout_s: float = 900.0, max_turns: int = DEFAULT_MAX_TURNS) -> tuple:
