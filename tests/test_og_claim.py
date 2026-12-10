@@ -296,6 +296,30 @@ class TestRunner(StateCase):
         argv = self.og.calls()[-1]["argv"]
         self.assertIn("identifiable patient", argv[argv.index("--why") + 1])
 
+    def test_reader_down_ends_the_run_after_two_tasks(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": True, "max_units_per_run": 5}, f)
+        self.og.answer("next", dict(self.take, ok=True, verb="next", cause="rd"))
+
+        class Down:
+            usage = {}
+
+            def ask(self, prompt, first):
+                return "ERROR", "Authentication error"
+        saved = run_og_claims.make_reader
+        run_og_claims.make_reader = lambda a, c, b: (Down(), "m")
+        saved_stop = run_og_claims.STOP_FILE
+        run_og_claims.STOP_FILE = os.path.join(self.state, "stop_requested")
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = run_og_claims.main(["--config", cfg])
+        finally:
+            run_og_claims.make_reader = saved
+            run_og_claims.STOP_FILE = saved_stop
+        self.assertEqual(rc, 4)
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "drop", "next", "drop"])
+
     def test_stop_during_check_ends_the_run(self):
         self.og.answer("check", {"ok": False, "verb": "check", "refused": "paused", "fact": "hub paused",
                                  "fix": "", "exit": 5}, 5)

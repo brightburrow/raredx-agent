@@ -36,6 +36,7 @@ RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "ref
 BACKENDS = ("claude",) + tuple(local_llm.LOCAL_BACKENDS)
 DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
 RETRY_WAITS_S = (30, 60, 120)
+MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
 
 READER_NOTE = """You are the reader for one claim task. You have no tools: answer from the text in this message.
@@ -146,7 +147,8 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print) -> st
         first = False
         if status != "SUCCESS":
             drop(task, f"reader {status.lower()}: {reply[:120]}", model, reader.usage)
-            return "dropped"
+            log(f"  reader {status.lower()}: {reply[:160]}")
+            return "reader_error"
         why = release_line(reply)
         if why:
             drop(task, f"reader released: {why}", model, reader.usage)
@@ -267,6 +269,7 @@ def main(argv=None) -> int:
 
     counts = {}
     done = 0
+    reader_errors = 0
     try:
         for task in held_tasks():  # tasks a stopped run still holds: finish them first
             if done >= max_units:
@@ -295,6 +298,11 @@ def main(argv=None) -> int:
             print(f"  -> {r}")
             counts[r] = counts.get(r, 0) + 1
             done += 1
+            reader_errors = reader_errors + 1 if r == "reader_error" else 0
+            if reader_errors >= MAX_READER_ERRORS:
+                print(f"The reader failed {reader_errors} times in a row: ending the run. Check the model backend.", file=sys.stderr)
+                print(json.dumps({"done": done, **counts}))
+                return 4
     except og_desk.StopRun as e:
         print(f"og says stop ({e.code}): {e.fact}", file=sys.stderr)
         if e.fix:
