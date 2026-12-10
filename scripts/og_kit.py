@@ -149,7 +149,8 @@ def run(args) -> int:
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
     argv = ["--config", cfg_path, "--backend", args.backend]
-    for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout)):
+    for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
+                    ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", ""))):
         if v:
             argv += [flag, v]
     print(f"Kit folder: {workdir} ({len(index)} tasks)")
@@ -244,7 +245,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     pr = sub.add_parser("run")
-    pr.add_argument("--backend", default="claude", choices=("claude", "mtplx", "lmstudio"))
+    pr.add_argument("--backend", default="claude", choices=("claude", "agy", "mtplx", "lmstudio"))
+    pr.add_argument("--claude-bin", default="")
+    pr.add_argument("--agy-bin", default="")
     pr.add_argument("--model", default="")
     pr.add_argument("--effort", default="")
     pr.add_argument("--timeout", default="")

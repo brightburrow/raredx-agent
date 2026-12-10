@@ -9,7 +9,8 @@ One task at a time:
   5. one repair turn when the build or og check refuses; then og submit, or og drop with the reason
 
 The reader never touches og, the account or the files: the runner owns every door request. Backends: Claude Code
-(`claude -p`, no tools, the rubric in the cached system prompt) or a local OpenAI-compatible server (MTPLX, LM Studio).
+(`claude -p`, no tools, its own short system prompt), Gemini through the Antigravity CLI (`agy -p`, sandboxed, no
+tool approvals), or a local OpenAI-compatible server (MTPLX, LM Studio). Every reader runs outside the repo.
 
 Gates, as for the old runner: state/config.json `owner_approved` must be true; at most --max-units tasks
 (default `max_units_per_run`); `touch state/stop_requested` ends the run before the next take. og's stop
@@ -25,6 +26,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agy_cli  # noqa: E402
 import claude_cli  # noqa: E402
 import helper  # noqa: E402
 import local_llm  # noqa: E402
@@ -34,8 +36,10 @@ WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
 RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "claim-rubric.md")
-BACKENDS = ("claude",) + tuple(local_llm.LOCAL_BACKENDS)
+BACKENDS = ("claude", "agy") + tuple(local_llm.LOCAL_BACKENDS)
 DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
+# Gemini: the old desk's default (Neon at medium). Not yet measured on claim tasks: run og_kit.py first.
+DEFAULT_AGY_CLAIM_ROUTE = {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"}
 RETRY_WAITS_S = (30, 60, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
@@ -103,6 +107,24 @@ class ClaudeReader:
             self.claude_bin, prompt, self.model, self.effort, "", [], [], self.cwd, self.timeout_s,
             resume="" if first else self.session, tools="", system_replace=self.system, bare_context=True)
         self.usage = claude_cli.merge_claude_usage(self.usage, usage) if self.usage else usage
+        return status, reply
+
+
+class AgyReader:
+    """Gemini through `agy -p`: the reader note and rubric lead the first prompt (agy has no system-prompt flag)."""
+
+    def __init__(self, agy_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str):
+        self.agy_bin, self.model, self.effort, self.timeout_s, self.cwd = agy_bin, model, effort, timeout_s, cwd
+        self.system = READER_NOTE + "\n\n" + rubric
+        self.conversation = ""
+        self.usage = {}
+
+    def ask(self, prompt: str, first: bool) -> tuple:
+        text = self.system + "\n\n---\n\n" + prompt if first else prompt
+        status, reply, usage, self.conversation = agy_cli.invoke_agy(
+            self.agy_bin, text, self.model, self.effort, self.timeout_s, self.cwd,
+            conv_id="" if first else self.conversation)
+        self.usage = agy_cli.merge_usage(self.usage, usage)
         return status, reply
 
 
@@ -223,6 +245,34 @@ def find_claude(given: str = "") -> str:
                      "--claude-bin. No task was taken.")
 
 
+def default_backend(cfg: dict) -> str:
+    """The backend a run uses when --backend is not given: og_backend, else cli_backend, else claude."""
+    b = str(cfg.get("og_backend") or cfg.get("cli_backend") or "claude")
+    return b if b in BACKENDS else "claude"
+
+
+def claim_route(cfg: dict, backend: str) -> dict:
+    """{model, effort, pnp_model} for claim tasks on a backend, from state/config.json og_routing (no requests).
+
+    og_routing.claim is the Claude route, og_routing.claim_agy the Gemini one; a local server's route is
+    local_servers.<backend> (model empty = the model the server has loaded)."""
+    routing = cfg.get("og_routing") or {}
+    if backend == "claude":
+        r = dict(DEFAULT_CLAIM_ROUTE)
+        r.update(routing.get("claim") or {})
+        r["model"] = claude_cli.resolve_model(r["model"])
+        r.setdefault("pnp_model", r["model"])
+        return r
+    if backend == "agy":
+        r = dict(DEFAULT_AGY_CLAIM_ROUTE)
+        r.update(routing.get("claim_agy") or {})
+        if not (routing.get("claim_agy") or {}).get("pnp_model"):
+            r["pnp_model"] = f"{r['model']}-{r['effort']}" if r.get("effort") else r["model"]
+        return r
+    s = local_llm.server_settings(cfg, backend)
+    return {"model": s["model"], "effort": s["effort"], "pnp_model": s["pnp_model"]}
+
+
 def make_reader(args, cfg: dict, backend: str) -> tuple:
     """(reader, pnp_model): the reader, and the model id og reports as OG_MODEL."""
     with open(RUBRIC_PATH, "r", encoding="utf-8") as f:
@@ -237,6 +287,16 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
         claude_bin = find_claude(args.claude_bin)
         return ClaudeReader(claude_bin, model, args.effort or route.get("effort") or "medium", rubric, timeout_s,
                             reader_dir()), model
+    if backend == "agy":
+        route = claim_route(cfg, "agy")
+        agy_bin = agy_cli.find_agy(args.agy_bin, WORKSPACE)
+        if not agy_bin:
+            raise SystemExit("The Antigravity CLI (agy) was not found on PATH or in state/bin: install it and sign in "
+                             "(https://antigravity.google/docs/cli), or pass --agy-bin. No task was taken.")
+        model = args.model or route["model"]
+        effort = args.effort or route.get("effort") or ""
+        pnp = route["pnp_model"] if not (args.model or args.effort) else (f"{model}-{effort}" if effort else model)
+        return AgyReader(agy_bin, model, effort, rubric, timeout_s, reader_dir()), pnp
     s = local_llm.server_settings(cfg, backend)
     model = args.model or s["model"] or local_llm.detect_served_model(backend, s["base_url"], local_llm.api_key_for(s))
     pnp = s["pnp_model"] or local_llm.clean_pnp_model(model)
@@ -304,6 +364,7 @@ def main(argv=None) -> int:
     ap.add_argument("--wait-s", type=int, default=0, help="When the board is empty, og wait up to this long once")
     ap.add_argument("--timeout", default="15m", help="Per reader turn")
     ap.add_argument("--claude-bin", default="")
+    ap.add_argument("--agy-bin", default="")
     ap.add_argument("--config", default="")
     args = ap.parse_args(argv)
 
@@ -311,7 +372,7 @@ def main(argv=None) -> int:
     if not cfg.get("owner_approved", False):
         print("Refusing to run: owner_approved is false in state/config.json.", file=sys.stderr)
         return 2
-    backend = args.backend or (cfg.get("og_backend") or cfg.get("cli_backend") or "claude")
+    backend = args.backend or str(cfg.get("og_backend") or cfg.get("cli_backend") or "claude")
     if backend not in BACKENDS:
         print(f"Backend {backend!r} cannot read claim tasks; use one of {', '.join(BACKENDS)}.", file=sys.stderr)
         return 2

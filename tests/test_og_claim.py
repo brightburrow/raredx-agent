@@ -245,6 +245,125 @@ class TestHelperCommands(StateCase):
         self.assertFalse(os.path.exists(helper.og_take_path(TASK)))
 
 
+class TestOgGetAndHeld(StateCase):
+    def test_og_get_takes_like_the_runner(self):
+        self.og.answer("next", dict(self.take, ok=True, verb="next", cause="rd"))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = helper.cmd_og_get(argparse.Namespace(model="gemini-4-neon-medium", level="", wait_s=0))
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn(f"OG_TASK {TASK} claim", out.getvalue())
+        self.assertEqual(self.og.calls()[0]["argv"][:3], ["next", "--kind", "claim"])
+
+    def test_og_get_nothing_to_do(self):
+        self.og.answer("next", {"ok": False, "verb": "next", "refused": "nothing-to-do", "fact": "empty", "fix": "",
+                                "exit": 4}, 4)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = helper.cmd_og_get(argparse.Namespace(model="m", level="", wait_s=0))
+        self.assertEqual(rc, 4)
+        self.assertIn("OG_NOTHING", out.getvalue())
+
+    def test_og_held_lists_local_takes_only(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            helper.cmd_og_held(argparse.Namespace(json=False))
+        self.assertIn("OG_HELD none", out.getvalue())
+        self.hold()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            helper.cmd_og_held(argparse.Namespace(json=True))
+        row = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual((row["id"], row["kind"]), (TASK, "claim"))
+        self.assertEqual(self.og.calls(), [])
+
+
+class TestRetiredDesk(unittest.TestCase):
+    def test_old_next_refuses_without_the_test_switch(self):
+        saved = os.environ.pop(helper.RETIRED_DESK_ENV, None)
+        try:
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc = helper.cmd_next(argparse.Namespace(model="m", pnp_link="off", kind=None, level=None, another=False))
+        finally:
+            if saved is not None:
+                os.environ[helper.RETIRED_DESK_ENV] = saved
+        self.assertEqual(rc, 2)
+        self.assertIn("run_og_claims.py", err.getvalue())
+
+
+class TestRoutes(unittest.TestCase):
+    def test_claim_routes(self):
+        self.assertEqual(run_og_claims.claim_route({}, "claude")["model"], "claude-sonnet-5-5")
+        agy = run_og_claims.claim_route({}, "agy")
+        self.assertEqual((agy["model"], agy["effort"], agy["pnp_model"]), ("gemini-4-neon", "medium", "gemini-4-neon-medium"))
+        agy = run_og_claims.claim_route({"og_routing": {"claim_agy": {"model": "gemini-4-hydrogen", "effort": "high"}}}, "agy")
+        self.assertEqual(agy["pnp_model"], "gemini-4-hydrogen-high")
+        self.assertEqual(run_og_claims.default_backend({"og_backend": "agy"}), "agy")
+        self.assertEqual(run_og_claims.default_backend({"cli_backend": "nonsense"}), "claude")
+
+
+class TestAgyReader(unittest.TestCase):
+    def test_command_has_no_tool_approval_and_runs_sandboxed(self):
+        import agy_cli
+        cmd = agy_cli.build_agy_cmd("agy", "P", "gemini-4-neon", "medium", 300, conv_id="C1")
+        self.assertIn("--sandbox", cmd)
+        self.assertNotIn("--dangerously-skip-permissions", cmd)
+        self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "300s")
+        self.assertEqual(cmd[cmd.index("--conversation") + 1], "C1")
+
+    def test_reader_sends_the_rubric_once_and_resumes(self):
+        import agy_cli
+        calls = []
+
+        def fake(agy_bin, prompt, model, effort, timeout_s, cwd, conv_id=""):
+            calls.append((prompt, cwd, conv_id))
+            return "SUCCESS", "{}", {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}, "CONV"
+        saved = agy_cli.invoke_agy
+        agy_cli.invoke_agy = fake
+        try:
+            d = run_og_claims.reader_dir()
+            r = run_og_claims.AgyReader("agy", "gemini-4-neon", "medium", "RUBRIC", 60, d)
+            r.ask("TASK ONE", True)
+            r.ask("REPAIR", False)
+        finally:
+            agy_cli.invoke_agy = saved
+        self.assertIn("RUBRIC", calls[0][0])
+        self.assertTrue(calls[0][0].rstrip().endswith("TASK ONE"))
+        self.assertEqual(calls[1], ("REPAIR", d, "CONV"))
+        self.assertFalse(os.path.abspath(d).startswith(os.path.abspath(run_og_claims.WORKSPACE) + os.sep))
+        self.assertEqual(r.usage["total_tokens"], 30)
+
+    def test_invoke_reads_agy_json_and_waiting_is_an_error(self):
+        import agy_cli
+        d = tempfile.mkdtemp()
+        fake = os.path.join(d, "agy")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "case \"$*\" in *WAIT*) echo '{\"status\":\"WAITING\",\"response\":\"may I run ls\"}';; "
+                    "*) echo '{\"status\":\"SUCCESS\",\"response\":\" {} \",\"conversation_id\":\"c9\","
+                    "\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}';; esac\n")
+        os.chmod(fake, 0o755)
+        st, reply, usage, conv = agy_cli.invoke_agy(fake, "hello", "gemini-4-neon", "medium", 30, d)
+        self.assertEqual((st, reply, conv, usage["total_tokens"]), ("SUCCESS", "{}", "c9", 5))
+        st, reply, _, _ = agy_cli.invoke_agy(fake, "WAIT", "gemini-4-neon", "medium", 30, d)
+        self.assertEqual(st, "ERROR")
+        st, _, _, _ = agy_cli.invoke_agy(os.path.join(d, "missing"), "x", "m", "", 5, d)
+        self.assertEqual(st, "ERROR")
+
+
+class TestWorkflowScript(unittest.TestCase):
+    def test_antigravity_workflow_compiles_and_uses_only_og(self):
+        import ast
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "run_raredx_workflow.py")
+        src = open(path, encoding="utf-8").read()
+        compile(src, path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        for old in ("helper.py next", "build-answer", "rare.sh", "helper.py submit", "helper.py release"):
+            self.assertNotIn(old, src.replace("rare.sh next", ""), old)
+        for new in ("og-get", "og-show", "og-build", "og-submit", "og-drop", "claim-rubric.md"):
+            self.assertIn(new, src)
+
+
 class FakeReader:
     def __init__(self, replies):
         self.replies = list(replies)

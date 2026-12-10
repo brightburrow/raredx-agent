@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Headless auto-router for pequalnp.com/rd: Claude Code (`claude -p`), Antigravity (`agy -p`), or a local
+"""RETIRED with the old desk (hub version 2, 7 Dec 2026): use scripts/run_og_claims.py for claim tasks.
+
+Headless auto-router for pequalnp.com/rd: Claude Code (`claude -p`), Antigravity (`agy -p`), or a local
 model server (MTPLX or LM Studio, through their OpenAI-compatible API; see scripts/local_llm.py).
 
 Features:
@@ -163,6 +165,13 @@ def merge_usage(u1: dict, u2: dict) -> dict:
     return out
 
 
+def helper_retired_refusal() -> bool:
+    """The old desk is retired (hub version 2): refuse a live run unless a test allows it."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import helper
+    return helper.retired_desk_refusal("run_raredx_cli.py")
+
+
 def invoke_agy(agy_bin: str, prompt: str, model_slug: str, effort_slug: str, timeout: str, conv_id: str = "") -> tuple:
     cmd = [
         agy_bin, "-p", prompt,
@@ -233,6 +242,8 @@ def local_unit_prompt(uid: str, kind: str, level: str, unit_schemas: str = ""):
 
 
 def main() -> int:
+    if "--dry-run" not in sys.argv[1:] and helper_retired_refusal():
+        return 2
     parser = argparse.ArgumentParser(description="Headless Claude Code / Antigravity runner for pequalnp.com/rd")
     parser.add_argument("--backend", default="", choices=["", "auto"] + list(BACKENDS),
                         help="claude, agy, or a local server: mtplx or lmstudio "

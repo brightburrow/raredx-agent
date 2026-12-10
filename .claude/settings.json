@@ -19,7 +19,10 @@
       "Bash(python3 scripts/helper.py og-show *)",
       "Bash(python3 scripts/helper.py og-build *)",
       "Bash(python3 scripts/og_kit.py *)",
-      "Bash(python3 scripts/helper.py check-og*)"
+      "Bash(python3 scripts/helper.py check-og*)",
+      "Bash(python3 scripts/helper.py og-held*)",
+      "Write(/state/og/*.draft.json)",
+      "Edit(/state/og/*.draft.json)"
     ],
     "ask": [
       "Bash(python3 scripts/helper.py build-answer * --allow-dose*)",
@@ -33,7 +36,9 @@
       "Bash(python3 scripts/helper.py og-drop *)",
       "Bash(*og auth*)",
       "Bash(*og upgrade*)",
-      "Bash(*og name*)"
+      "Bash(*og name*)",
+      "Bash(python3 scripts/helper.py og-get *)",
+      "Bash(python3 scripts/run_og_claims.py*)"
     ],
     "deny": [
       "Read(/rare-diseases/.pnp/key)",

@@ -1210,9 +1210,24 @@ def desk_with_retry(rare_args: list, pnp_model: str, pnp_link: str, tries: int =
     return res
 
 
+RETIRED_DESK_ENV = "RAREDX_ALLOW_RETIRED_DESK"
+
+
+def retired_desk_refusal(what: str) -> bool:
+    """True (and a note on stderr) when the retired rare.sh desk must not be used. Tests set RAREDX_ALLOW_RETIRED_DESK=1."""
+    if os.environ.get(RETIRED_DESK_ENV) == "1":
+        return False
+    print(f"RETIRED: {what} works the old pequalnp.com desk, which hub version 2 retired on 7 Dec 2026. Use "
+          "`python3 scripts/run_og_claims.py` (or `helper.py og-get` / `og-show` / `og-build` / `og-submit`).",
+          file=sys.stderr)
+    return True
+
+
 def cmd_next(args: argparse.Namespace) -> int:
     """Paced rare.sh next. Prints NEXT_UNIT <id> <kind> on success, NEXT_WAIT <s> when the queue is empty.
     A hypothesize unit (not open to outside contributors) is released at once with reason other."""
+    if retired_desk_refusal("helper.py next"):
+        return 2
     before = held_unit_ids()
     rare_args = ["next"]
     if args.another:
@@ -1667,6 +1682,51 @@ def cmd_og_next(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_og_get(args: argparse.Namespace) -> int:
+    """The next claim task the way the runner gets one: og next, and og board + og take when the door is slow."""
+    og = _og()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import run_og_claims
+    try:
+        view = run_og_claims.take_next(args.model, args.level, args.wait_s, log=lambda m: print(m, file=sys.stderr))
+    except og.OgError as e:
+        return _og_fail(e)
+    if view is None:
+        print("OG_NOTHING no claim task could be taken (board empty, or the door stayed closed)")
+        return 4
+    if view.get("unexpected_kind"):
+        print(f"OG_UNEXPECTED_KIND {view['task']} {view['kind']}")
+        return 2
+    left = int(og.lease_seconds_left(og_load_take(view["task"])))
+    print(f"OG_TASK {view['task']} {view['kind']} price={view['price']} lease_s={left} file={view['file']}")
+    return 0
+
+
+def og_held_tasks() -> list:
+    """[(task, seconds of lease left)] for every claim task this workspace holds (local files only)."""
+    if not os.path.isdir(OG_STATE_DIR):
+        return []
+    og = _og()
+    rows = []
+    for f in sorted(os.listdir(OG_STATE_DIR)):
+        if f.endswith(".take.json"):
+            task = f[:-len(".take.json")]
+            rows.append((task, int(og.lease_seconds_left(og_load_take(task)))))
+    return rows
+
+
+def cmd_og_held(args: argparse.Namespace) -> int:
+    rows = og_held_tasks()
+    for task, left in rows:
+        if args.json:
+            print(json.dumps({"id": task, "kind": "claim", "lease_s": left}))
+        else:
+            print(f"OG_HELD {task} lease_s={left}" + ("" if left > 0 else " (lease over: forget it)"))
+    if not rows and not args.json:
+        print("OG_HELD none")
+    return 0
+
+
 def _og_claim():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import og_claim
@@ -1940,6 +2000,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_on.add_argument("--level", default="")
     p_on.add_argument("--wait", type=int, default=0, help="Instead of next: og wait up to this many seconds (no model involved)")
     p_on.set_defaults(func=cmd_og_next)
+
+    p_og = sub.add_parser("og-get", help="Take the next claim task as the runner does: og next, else og board + og take")
+    p_og.add_argument("--model", required=True, help="Exact model id doing the reading, sent as OG_MODEL")
+    p_og.add_argument("--level", default="")
+    p_og.add_argument("--wait-s", type=int, default=0, help="When the board is empty, og wait up to this long once")
+    p_og.set_defaults(func=cmd_og_get)
+
+    p_oh = sub.add_parser("og-held", help="Claim tasks this workspace holds, with the lease left (local files only)")
+    p_oh.add_argument("--json", action="store_true")
+    p_oh.set_defaults(func=cmd_og_held)
 
     p_ot = sub.add_parser("og-take", help="og take <task>: take one chosen task (from og board or og show); same output as og-next")
     p_ot.add_argument("task")

@@ -4,6 +4,8 @@ on 127.0.0.1 plays scripted replies; nothing reaches a real model or the desk.""
 import io
 import json
 import os
+
+os.environ.setdefault("RAREDX_ALLOW_RETIRED_DESK", "1")  # these tests drive the retired desk on purpose
 import subprocess
 import sys
 import tempfile
