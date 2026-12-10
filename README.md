@@ -70,7 +70,7 @@ python3 scripts/run_og_claims.py --backend agy --max-units 5      # gemini-4-neo
 ```
 
 - **Headless (fewest tokens):** the reader is one `agy -p` turn per task ([Antigravity CLI](https://antigravity.google/docs/cli/headless)), run in an empty folder outside the repo, with `--sandbox` and without tool approvals, so it can only answer in text. agy has no system-prompt flag, so the rubric leads the first prompt; a repair turn resumes the same conversation. Install agy and sign in first; it must be on `PATH` or at `state/bin/agy`.
-- The default is Gemini 4 Neon at medium (`og_routing.claim_agy`; OG_MODEL `gemini-4-neon-medium`). It has not been measured on claim tasks yet: run `python3 scripts/og_kit.py run --backend agy` before live work.
+- The default is Gemini 4 Neon at medium (`og_routing.claim_agy`; OG_MODEL `gemini-4-neon-medium`). On the practice tasks it scored 10/10 (one run) at about 14 s and 14K tokens a task: more tokens than Claude, because agy has no system-prompt flag, so the rubric is sent with every task.
 - **Inside the Antigravity app:** open `raredx-agent` as a project, select the model, and ask *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3` and `pnp_model="gemini-4-neon-medium"`."* Each batch goes to a fresh agent on the selected model, which works up to 3 tasks through `helper.py og-get / og-show / og-build --check / og-submit`. The workflow cannot read the model selector, so `pnp_model` must match it.
 - **Network rules** (Terminal Sandbox on): allow `opengoat.com` (og) and `github.com` (og's signed updates).
 - **Avoid** `xhigh`/`Extra` effort on these short passages, and Antigravity's `Orchestrator` mode.
@@ -91,7 +91,7 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 - Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL, e.g. `qwen4-35b-a3b`), `effort` (sent as `reasoning_effort`), `max_tokens`.
 - **Qwen4 35B-A3B:** use `"effort": "xhigh"`. It scored 9/10 on the practice tasks at about 19 s a task (88 s at most), inside the 10-minute lease. Its one miss over-claimed `causes` from a hypothesis.
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
-- For any other local model, run `python3 scripts/og_kit.py run --backend lmstudio` first and compare with a Claude run.
+- For any other local model, run `python3 scripts/og_kit.py run --backend lmstudio` first and compare with a Claude run. The kit reads `local_servers` from this checkout's `state/config.json`; from another worktree, pass `--config path/to/config.json`.
 
 ## Dashboard
 
@@ -133,6 +133,7 @@ Short version below; the full write-ups, tables and limits are in [docs/RESULTS.
 | Reader | Score (10 tasks) | Median / max per task | Cost for 10 tasks |
 |---|---|---|---|
 | Sonnet 5.5 medium, current reader (#16, 2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
+| Gemini 4 Neon medium via agy (#18, 1 run) | 10/10 | 14 s / 19 s | 137K tokens (subscription, no $ figure) |
 | Sonnet 5.5 medium, before #16 (4 runs) | 8–9/10 | 7 s / 9 s | $0.22–0.58 (405K tokens) |
 | Plain Sonnet 5.5 medium agent, no workflow (2 runs) | 9.5/10 both | ~12 s | $0.48–0.49 (1.4–2.5M tokens) |
 | Qwen4 35B-A3B, LM Studio, `xhigh` (before #16) | 9/10 | 19 s / 88 s | $0 |
