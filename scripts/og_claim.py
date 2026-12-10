@@ -200,7 +200,7 @@ def id_names(cid: str, limit: int = 6) -> list:
     try:
         import helper
         rows = helper._table(cid.split(":", 1)[0].upper())
-    except Exception:  # no table for this prefix, or no rare-diseases checkout: names are a convenience only
+    except Exception:  # no table for this prefix, or no id tables on this machine: names are a convenience only
         return []
     for row in rows:
         if str(row.get("id", "")).upper() == cid.upper():

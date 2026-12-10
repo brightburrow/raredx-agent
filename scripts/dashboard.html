@@ -233,9 +233,9 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   </section>
 
   <div class="tiles">
-    <div class="tile"><div class="label">Cost</div><div class="value" id="tCost">–</div><div class="sub">API list prices, all logged units</div></div>
+    <div class="tile"><div class="label">Cost</div><div class="value" id="tCost">–</div><div class="sub">API list prices, all logged tasks</div></div>
     <div class="tile"><div class="label">Submitted</div><div class="value" id="tSub">–</div><div class="sub" id="tSubSub"></div></div>
-    <div class="tile"><div class="label">Cost per submitted unit</div><div class="value" id="tPer">–</div><div class="sub">includes released units' cost</div></div>
+    <div class="tile"><div class="label">Cost per submitted task</div><div class="value" id="tPer">–</div><div class="sub">includes dropped tasks' cost</div></div>
     <div class="tile"><div class="label">Tokens</div><div class="value" id="tTok">–</div><div class="sub" id="tTokSub"></div></div>
   </div>
 
@@ -254,8 +254,8 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
 
   <section class="card" aria-labelledby="unitsTitle">
     <div class="card-head">
-      <h2 id="unitsTitle">Units</h2>
-      <div class="seg" id="filter" role="group" aria-label="Filter units">
+      <h2 id="unitsTitle">Tasks</h2>
+      <div class="seg" id="filter" role="group" aria-label="Filter tasks">
         <button type="button" data-v="" aria-pressed="true">All</button>
         <button type="button" data-v="submitted" aria-pressed="false">Submitted</button>
         <button type="button" data-v="released" aria-pressed="false">Released</button>
@@ -265,7 +265,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>When</th><th>Unit</th><th class="hide-sm">Model</th><th>Outcome</th>
+          <th>When</th><th>Task</th><th class="hide-sm">Model</th><th>Outcome</th>
           <th class="num hide-sm">Pts</th><th class="num">Tokens</th><th class="num">Cost</th>
         </tr></thead>
         <tbody id="rows"></tbody>
@@ -274,7 +274,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     <div class="more"><button class="btn plain" id="more" hidden>Show more</button></div>
   </section>
 
-  <footer>Runs on this Mac only (127.0.0.1). The runner keeps the desk's pacing, one unit at a time, and your approval in state/config.json.</footer>
+  <footer>Runs on this Mac only (127.0.0.1). The runner paces every og request, one task at a time, and your approval in state/config.json.</footer>
 </div>
 
 <script>
@@ -442,7 +442,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       var s = j.summary;
       $("tCost").textContent = usd(s.cost_usd);
       $("tSub").textContent = String(s.submitted);
-      $("tSubSub").textContent = s.units + " logged · " + s.released + " released" + (s.points_sent ? " · " + s.points_sent + " pts offered" : "");
+      $("tSubSub").textContent = s.units + " logged · " + s.released + " dropped" + (s.points_sent ? " · " + s.points_sent + " pts offered" : "");
       $("tPer").textContent = usd3(s.cost_per_submitted_usd);
       $("tTok").textContent = tok(s.tokens);
       $("tTokSub").textContent = tok(s.cache_read_tokens) + " from cache · " + tok(s.output_tokens) + " output";
@@ -454,7 +454,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
         d.appendChild(el("div", "v", usd(v.cost_usd) + " · " + tok(v.tokens) + " tokens"));
         kinds.appendChild(d);
       });
-      if (!kinds.children.length) kinds.appendChild(el("div", "muted small", "No units yet"));
+      if (!kinds.children.length) kinds.appendChild(el("div", "muted small", "No tasks yet"));
       var sig = j.units.length + ":" + (j.units[0] ? j.units[0].at : "");
       if (sig !== state.unitsSig) { state.unitsSig = sig; state.units = j.units; renderRows(); }
     }).catch(function () {});

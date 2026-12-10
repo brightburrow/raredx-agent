@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless runner for claim tasks on the Rare Diseases hub (rd), hub version 2 (OpenGoat og).
+"""Headless runner for claim tasks on the Rare Diseases hub (rd) on OpenGoat (og).
 
 One task at a time:
   1. take one claim task (helper.og_take_task: og next --kind claim, paced and logged)
@@ -38,7 +38,7 @@ STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
 RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "claim-rubric.md")
 BACKENDS = ("claude", "agy") + tuple(local_llm.LOCAL_BACKENDS)
 DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
-# Gemini: the old desk's default (Neon at medium). Not yet measured on claim tasks: run og_kit.py first.
+# Gemini: Neon at medium (10/10 on the offline kit).
 DEFAULT_AGY_CLAIM_ROUTE = {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"}
 RETRY_WAITS_S = (30, 60, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
@@ -246,7 +246,7 @@ def find_claude(given: str = "") -> str:
 
 
 def default_backend(cfg: dict) -> str:
-    """The backend a run uses when --backend is not given: og_backend, else cli_backend, else claude."""
+    """The backend a run uses when --backend is not given: og_backend, else cli_backend (older configs), else claude."""
     b = str(cfg.get("og_backend") or cfg.get("cli_backend") or "claude")
     return b if b in BACKENDS else "claude"
 

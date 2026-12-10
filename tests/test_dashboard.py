@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import dashboard  # noqa: E402
-import run_raredx_cli  # noqa: E402
+import run_og_claims  # noqa: E402
 
 ROWS = [
     {"at": "2026-12-03T04:39:32Z", "unit": "U-1", "kind": "read", "level": "hard", "points": 10,
@@ -85,7 +85,7 @@ class TestBuildCommand(unittest.TestCase):
 
 class TestReadLog(unittest.TestCase):
     def test_only_files_under_runs_dir(self):
-        self.assertEqual(dashboard.read_log("../../rare-diseases/.pnp/key", 0)["text"], "")
+        self.assertEqual(dashboard.read_log("../../README.md", 0)["text"], "")
         self.assertEqual(dashboard.read_log("state/config.json", 0)["text"], "")
 
 
@@ -93,9 +93,9 @@ class TestStopFile(unittest.TestCase):
     def test_stop_requested_consumes_file(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "stop_requested")
-            self.assertFalse(run_raredx_cli.stop_requested(p))
+            self.assertFalse(run_og_claims.stop_requested(p))
             open(p, "w").close()
-            self.assertTrue(run_raredx_cli.stop_requested(p))
+            self.assertTrue(run_og_claims.stop_requested(p))
             self.assertFalse(os.path.exists(p))
 
 

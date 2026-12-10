@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Headless Claude Code (`claude -p`) backend shared by run_raredx_cli.py and benchmark.py.
+"""Headless Claude Code (`claude -p`) calls, shared by run_og_claims.py, og_kit.py and benchmark.py.
 
-One unit = one `claude -p` call (plus at most one `--resume` repair turn). The rubric goes in
-`--append-system-prompt` so it sits in the cached prefix and is billed at the cache-read rate on
-every unit after the first. Tools are limited to file reading/editing and the helper subcommands a
-solver needs; the desk-facing commands (next, submit, release, rare.sh itself) stay with the runner,
-and `.pnp/key` is never readable.
+The claim reader runs with `--system-prompt` (reader note + rubric), `--tools ""` and
+`--strict-mcp-config` in an empty folder, so a turn carries nothing but the task. The offline
+kit's plain-agent baseline uses the same call with tools and permission rules.
 """
 
 import json
@@ -18,16 +16,6 @@ MODEL_ALIASES = {
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
-# Recommended routing (see README "Running on Claude"): accuracy where a test can cut payment
-# (VERIFY/READ hidden tests stop paying below 0.80), Sonnet medium where agreement decides.
-DEFAULT_CLAUDE_ROUTING = {
-    "link": {"model": "claude-haiku-5-5", "effort": "low"},
-    "extract": {"model": "claude-sonnet-5-5", "effort": "medium"},
-    "review": {"model": "claude-sonnet-5-5", "effort": "medium"},
-    "verify": {"model": "claude-sonnet-5-5", "effort": "high"},
-    "read": {"model": "claude-sonnet-5-5", "effort": "medium"},
-}
-
 SOLVER_TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
 
 
@@ -38,44 +26,6 @@ def resolve_model(name: str) -> str:
 
 def is_claude_model(name: str) -> bool:
     return resolve_model(name).startswith("claude-")
-
-
-def solver_permissions(uid: str = "", offline_paths: list = None) -> tuple:
-    """(allowed, disallowed) permission rules for a solver run.
-
-    Live runs may read the unit, look ids up, write the draft, build/check the answer and renew the
-    lease (helper beat skips itself unless ~5 min passed). Offline replays may only build with --no-check.
-    """
-    rx = "./rare-diseases/.pnp/raredx/**"
-    allowed = [
-        "Read", "Glob", "Grep",
-        "Bash(python3 scripts/helper.py lookup *)",
-        "Bash(python3 scripts/helper.py link-candidates *)",
-    ]
-    if offline_paths is None:
-        allowed += [
-            f"Edit({rx})",
-            "Bash(python3 scripts/helper.py show *)",
-            "Bash(python3 scripts/helper.py build-answer *)",
-            "Bash(python3 scripts/helper.py beat *)",
-        ]
-    else:
-        allowed += [f"Edit({p})" for p in offline_paths]
-        allowed += ["Bash(python3 scripts/helper.py build-answer * --no-check *)"]
-    disallowed = [
-        "Read(./rare-diseases/.pnp/key)",
-        "Edit(./rare-diseases/.pnp/key)",
-        "Bash(*rare.sh*)",
-        "Bash(python3 scripts/helper.py submit *)",
-        "Bash(python3 scripts/helper.py release *)",
-        "Bash(python3 scripts/helper.py next *)",
-        "Bash(python3 scripts/helper.py build-answer * --allow-dose*)",
-        "Bash(curl *)",
-        "Bash(git *)",
-        "WebFetch",
-        "WebSearch",
-    ]
-    return allowed, disallowed
 
 
 def build_claude_cmd(

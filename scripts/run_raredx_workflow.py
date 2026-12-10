@@ -1,4 +1,4 @@
-"""Antigravity App `run_workflow` script: claim tasks on the Rare Diseases hub (rd), hub version 2 (OpenGoat og).
+"""Antigravity App `run_workflow` script: claim tasks on the Rare Diseases hub (rd) on OpenGoat (og).
 
 Each batch goes to one fresh agent, on the model you selected in Antigravity (`model="inherit"`). The agent works
 up to `batch_size` claim tasks one after another, each on its own, and every door request goes through
