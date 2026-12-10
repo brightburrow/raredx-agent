@@ -88,6 +88,8 @@ def build_claude_cmd(
     disallowed: list = None,
     resume: str = "",
     tools: str = SOLVER_TOOLS,
+    system_replace: str = "",
+    bare_context: bool = False,
 ) -> list:
     # The prompt goes right after -p: --allowedTools/--disallowedTools take several values and would swallow it.
     cmd = [claude_bin, "-p", prompt, "--model", resolve_model(model), "--output-format", "json",
@@ -96,8 +98,14 @@ def build_claude_cmd(
         cmd += ["--effort", effort]
     if tools is not None:
         cmd += ["--tools", tools]  # "" turns every built-in tool off
-    if system_append:
+    if system_replace:
+        # Replaces Claude Code's own system prompt (tool docs, coding guidance): a reader with no tools needs none of it.
+        cmd += ["--system-prompt", system_replace]
+    elif system_append:
         cmd += ["--append-system-prompt", system_append]
+    if bare_context:
+        # No MCP servers from user or project config: their tool lists would ride along in every turn.
+        cmd += ["--strict-mcp-config"]
     if resume:
         cmd += ["--resume", resume]
     if allowed:
@@ -187,10 +195,14 @@ def invoke_claude(
     timeout_s: float,
     resume: str = "",
     tools: str = SOLVER_TOOLS,
+    system_replace: str = "",
+    bare_context: bool = False,
 ) -> tuple:
     """Run one headless turn. Returns (status, reply, usage, session_id); status is SUCCESS, ERROR or TIMEOUT.
-    tools="" runs the turn with no tools at all (a reader that answers in text)."""
-    cmd = build_claude_cmd(claude_bin, prompt, model, effort, system_append, allowed, disallowed, resume, tools)
+    tools="" runs the turn with no tools at all (a reader that answers in text). system_replace replaces Claude
+    Code's system prompt instead of appending to it; bare_context drops MCP servers from the user's config."""
+    cmd = build_claude_cmd(claude_bin, prompt, model, effort, system_append, allowed, disallowed, resume, tools,
+                           system_replace, bare_context)
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
