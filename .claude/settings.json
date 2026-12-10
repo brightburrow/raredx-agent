@@ -13,14 +13,23 @@
       "Bash(python3 scripts/helper.py clean-orphans)",
       "Bash(python3 scripts/helper.py check-upstream *)",
       "Bash(git -C rare-diseases pull --ff-only)",
-      "Edit(/rare-diseases/.pnp/raredx/**)"
+      "Edit(/rare-diseases/.pnp/raredx/**)",
+      "Bash(python3 scripts/helper.py og-status*)",
+      "Bash(python3 scripts/helper.py og-check *)",
+      "Bash(python3 scripts/helper.py check-og*)"
     ],
     "ask": [
       "Bash(python3 scripts/helper.py build-answer * --allow-dose*)",
       "Bash(*rare.sh link*)",
       "Bash(*rare.sh claim*)",
       "Bash(*rare.sh unlink*)",
-      "Bash(*rare.sh forget-me*)"
+      "Bash(*rare.sh forget-me*)",
+      "Bash(python3 scripts/helper.py og-next *)",
+      "Bash(python3 scripts/helper.py og-submit *)",
+      "Bash(python3 scripts/helper.py og-drop *)",
+      "Bash(*og auth*)",
+      "Bash(*og upgrade*)",
+      "Bash(*og name*)"
     ],
     "deny": [
       "Read(/rare-diseases/.pnp/key)",
@@ -29,7 +38,28 @@
       "Bash(*rare.sh next*)",
       "Bash(*rare.sh beat*)",
       "Bash(*rare.sh answer*)",
-      "Bash(*rare.sh release*)"
+      "Bash(*rare.sh release*)",
+      "Read(~/.opengoat/key)",
+      "Read(~/.opengoat/account.json)",
+      "Read(~/.opengoat/agents/**/key)",
+      "Read(~/.opengoat/agents/**/account.json)",
+      "Bash(*.opengoat/key*)",
+      "Bash(*account.json*)",
+      "Bash(og next*)",
+      "Bash(og take*)",
+      "Bash(og wait*)",
+      "Bash(og submit*)",
+      "Bash(og drop*)",
+      "Bash(og say*)",
+      "Bash(og msg*)",
+      "Bash(og add*)",
+      "Bash(og milestone*)",
+      "Bash(og report*)",
+      "Bash(og papercut*)",
+      "Bash(og pnp forecast*)",
+      "Bash(*/og next*)",
+      "Bash(*/og submit*)",
+      "Bash(*/og drop*)"
     ]
   }
 }

@@ -1429,6 +1429,10 @@ def cmd_check_upstream(args: argparse.Namespace) -> int:
         return 1 if args.strict else 0
     with open(UPSTREAM_PIN_PATH, "r", encoding="utf-8") as f:
         pin = json.load(f)
+    if isinstance(pin.get("legacy_rare_sh"), dict):
+        # rare.sh is retired (hub version 2): its pin moved under legacy_rare_sh, and check-og is the live check
+        print("NOTE: rare.sh and pequalnp.com/desk are retired; `helper.py check-og` checks og and the rd rules", file=sys.stderr)
+        pin = pin["legacy_rare_sh"]
 
     changed = []
     if os.path.isfile(RARE_SH):
@@ -1559,6 +1563,177 @@ def cmd_stats(_args: argparse.Namespace) -> int:
     return 0
 
 
+# ---- OpenGoat og (hub version 2): the desk since 7 Dec 2026 ----------------------------------------------------
+# rare.sh and pequalnp.com/desk are retired. These commands drive og through scripts/og_desk.py: paced like the old
+# desk commands, logged to state/run_log.jsonl, and never touching ~/.opengoat/key or the account token.
+
+OG_STATE_DIR = os.path.join(STATE_DIR, "og")
+
+
+def _og():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import og_desk
+    return og_desk
+
+
+def og_take_path(task: str) -> str:
+    return os.path.join(OG_STATE_DIR, f"{task}.take.json")
+
+
+def og_load_take(task: str) -> dict:
+    return _load_json(og_take_path(task), {}) or {}
+
+
+def og_forget(task: str) -> None:
+    for p in (og_take_path(task),):
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def _og_meta(task: str) -> tuple:
+    view = _og().task_view(og_load_take(task)) if og_load_take(task) else {}
+    price = view.get("price")
+    return view.get("kind") or "", str(view.get("level") or ""), float(price) if isinstance(price, (int, float)) else 0.0
+
+
+def _og_fail(e, task: str = "") -> int:
+    """Print og's refusal (its words are data) and return og's exit code."""
+    print(f"OG_REFUSED {e.code} (exit {e.exit_code}): {e.fact}", file=sys.stderr)
+    if e.fix:
+        print(f"  og's fix: {e.fix}", file=sys.stderr)
+    if type(e).__name__ == "StopRun":
+        print("OG_STOP_RUN", file=sys.stderr)
+    return e.exit_code or 2
+
+
+def cmd_og_next(args: argparse.Namespace) -> int:
+    og = _og()
+    try:
+        take = og.wait(args.wait, args.model) if args.wait else og.next_task(args.kind, args.model, args.level)
+    except og.NothingToDo as e:
+        print(f"OG_NOTHING {e.fact}")
+        return 4
+    except og.OgError as e:
+        return _og_fail(e)
+    view = og.task_view(take)
+    os.makedirs(OG_STATE_DIR, exist_ok=True)
+    _save_json(og_take_path(view["task"]), take)
+    if view["kind"] != (args.kind or view["kind"]):
+        # og took something other than what was asked: give it back rather than guess at its schema
+        try:
+            og.drop(view["task"], f"this client answers {args.kind} tasks only", args.model)
+            append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, args.model, "released", "unexpected kind")
+        except og.OgError as e:
+            _og_fail(e)
+        og_forget(view["task"])
+        print(f"OG_UNEXPECTED_KIND {view['task']} {view['kind']}")
+        return 2
+    left = int(og.lease_seconds_left(take))
+    print(f"OG_TASK {view['task']} {view['kind']} price={view['price']} lease_s={left} file={view['file']}")
+    return 0
+
+
+def cmd_og_check(args: argparse.Namespace) -> int:
+    og = _og()
+    take = og_load_take(args.task)
+    f = args.file or take.get("file") or ""
+    if not f:
+        print(f"OG_NO_FILE: no answer file named for {args.task}", file=sys.stderr)
+        return 2
+    try:
+        res = og.check(args.task, f, args.model)
+    except og.OgError as e:
+        for x in (e.data.get("errors") or [])[:10] if isinstance(e.data.get("errors"), list) else []:
+            print(f"  {x}", file=sys.stderr)
+        return _og_fail(e, args.task)
+    print(f"OG_PASS {args.task} {res.get('verdict', 'pass')}")
+    return 0
+
+
+def cmd_og_submit(args: argparse.Namespace) -> int:
+    og = _og()
+    kind, level, points = _og_meta(args.task)
+    take = og_load_take(args.task)
+    f = args.file or take.get("file") or ""
+    if not f:
+        print(f"OG_NO_FILE: no answer file named for {args.task}", file=sys.stderr)
+        return 2
+    try:
+        res = og.submit(args.task, f, args.model)
+    except og.LeaseGone as e:
+        append_run_log(args.task, kind, level, points, args.model, "withdrawn", f"lease gone: {e.fact[:100]}", args.usage_json)
+        og_forget(args.task)
+        return _og_fail(e, args.task)
+    except og.OgError as e:
+        # not handed in: the task stays held, so the runner can fix the file or drop it
+        append_run_log(args.task, kind, level, points, args.model, "error", f"submit refused {e.code}: {e.fact[:100]}", args.usage_json)
+        return _og_fail(e, args.task)
+    append_run_log(args.task, kind, level, points, args.model, "submitted", args.reason or str(res.get("stage") or ""), args.usage_json)
+    og_forget(args.task)
+    print(f"OG_SUBMITTED {args.task} stage={res.get('stage')}")
+    return 0
+
+
+def cmd_og_drop(args: argparse.Namespace) -> int:
+    og = _og()
+    kind, level, points = _og_meta(args.task)
+    try:
+        og.drop(args.task, args.why, args.model)
+    except (og.NothingToDo, og.LeaseGone) as e:
+        append_run_log(args.task, kind, level, points, args.model, "withdrawn", f"{args.why}; {e.code}", args.usage_json)
+        og_forget(args.task)
+        return 0
+    except og.OgError as e:
+        append_run_log(args.task, kind, level, points, args.model, "error", f"drop refused {e.code}: {e.fact[:100]}", args.usage_json)
+        return _og_fail(e, args.task)
+    append_run_log(args.task, kind, level, points, args.model, "released", args.why, args.usage_json)
+    og_forget(args.task)
+    print(f"OG_DROPPED {args.task}")
+    return 0
+
+
+def cmd_og_status(args: argparse.Namespace) -> int:
+    og = _og()
+    try:
+        res = og.status(args.model)
+    except og.OgError as e:
+        return _og_fail(e)
+    keep = {k: res.get(k) for k in ("tier", "take_limit", "verified", "to_next_tier", "leases", "hand_ins", "off", "trust") if k in res}
+    print(json.dumps(keep or res, ensure_ascii=False, indent=1)[:6000])
+    return 0
+
+
+def _version_tuple(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
+
+
+def cmd_check_og(args: argparse.Namespace) -> int:
+    """Compare the installed og and the hub's current rules with scripts/upstream_pin.json."""
+    og = _og()
+    pin = _load_json(UPSTREAM_PIN_PATH, {}) or {}
+    problems = []
+    try:
+        ver = og.version()
+    except og.OgError as e:
+        return _og_fail(e)
+    if _version_tuple(ver) < _version_tuple(pin.get("og_min_version", "0")):
+        problems.append(f"og {ver} is older than the pinned minimum {pin.get('og_min_version')}: og upgrade --install")
+    try:
+        doc = og.run_og(["doctrine"], hub=og.HUB)
+        cur = str(doc.get("version") or doc.get("doctrine_version") or "")
+        if pin.get("rd_doctrine_version") and cur and cur != pin["rd_doctrine_version"]:
+            problems.append(f"the rd rules changed: pinned {pin['rd_doctrine_version']}, now {cur}. "
+                            "A person reads them (og doctrine --hub rd), updates the rubric, then the pin.")
+    except og.OgError as e:
+        problems.append(f"could not read the rd rules: {e.code}")
+    if problems:
+        for p in problems:
+            print(f"UPSTREAM_CHANGED: {p}", file=sys.stderr)
+        return 1 if args.strict else 0
+    print(f"OG_OK: og {ver}, rd rules {pin.get('rd_doctrine_version')}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Rare Diseases Map (raredx) deterministic helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1658,6 +1833,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_lr.add_argument("--reason", default="")
     p_lr.add_argument("--usage-json", default="")
     p_lr.set_defaults(func=cmd_log_result)
+
+    p_on = sub.add_parser("og-next", help="og next --kind claim (paced); prints OG_TASK <id> <kind> ..., OG_NOTHING, or OG_REFUSED")
+    p_on.add_argument("--model", required=True, help="Exact model id doing the reading, sent as OG_MODEL")
+    p_on.add_argument("--kind", default="claim", help="Task kind to take (default: claim)")
+    p_on.add_argument("--level", default="")
+    p_on.add_argument("--wait", type=int, default=0, help="Instead of next: og wait up to this many seconds (no model involved)")
+    p_on.set_defaults(func=cmd_og_next)
+
+    p_oc = sub.add_parser("og-check", help="og check <task> [<file>]: the hub's door check, run on this machine")
+    p_oc.add_argument("task")
+    p_oc.add_argument("file", nargs="?", default="")
+    p_oc.add_argument("--model", required=True)
+    p_oc.set_defaults(func=cmd_og_check)
+
+    p_os = sub.add_parser("og-submit", help="og submit <task> [<file>] after a passing og check; logs and forgets the task")
+    p_os.add_argument("task")
+    p_os.add_argument("file", nargs="?", default="")
+    p_os.add_argument("--model", required=True)
+    p_os.add_argument("--reason", default="")
+    p_os.add_argument("--usage-json", default="")
+    p_os.set_defaults(func=cmd_og_submit)
+
+    p_od = sub.add_parser("og-drop", help="og drop <task> --why <reason>: give a task back; logs and forgets it")
+    p_od.add_argument("task")
+    p_od.add_argument("why")
+    p_od.add_argument("--model", required=True)
+    p_od.add_argument("--usage-json", default="")
+    p_od.set_defaults(func=cmd_og_drop)
+
+    p_ost = sub.add_parser("og-status", help="og status: tier, leases, hand-ins and any switch that is off")
+    p_ost.add_argument("--model", default="")
+    p_ost.set_defaults(func=cmd_og_status)
+
+    p_co = sub.add_parser("check-og", help="Compare the installed og and the rd rules version with scripts/upstream_pin.json")
+    p_co.add_argument("--strict", action="store_true")
+    p_co.set_defaults(func=cmd_check_og)
 
     p_st = sub.add_parser("stats", help="Show persistent run summary")
     p_st.set_defaults(func=cmd_stats)
