@@ -4,7 +4,7 @@ A token-efficient workspace for contributing to **Cause 2: Rare Diseases Map**, 
 
 > **Medical disclaimer:** the Rare Diseases Map compiles research leads from published literature for scientists and clinicians. It is **not medical advice** and must never be used to diagnose, treat, or guide patient care.
 
-**Hub version 2 (since 7 Dec 2026).** The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool and hands out **claim** tasks. The old `rare.sh` desk at pequalnp.com is retired: its runner (`run_raredx_cli.py`) and `helper.py next` now refuse to run and point here. `brightburrow/raredx-agent-claude` was a copy of this repository and is retired too.
+The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool and hands out **claim** tasks.
 
 **Contents:** [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
 
@@ -34,9 +34,8 @@ Every request to og goes through `scripts/helper.py`, which paces and logs it in
 Once, for any model:
 
 1. Install og: download [opengoat.com/og/install.sh](https://opengoat.com/og/install.sh), read it, then run it, or `brew install open-goat/tap/opengoat`.
-2. To keep points from the old desk, copy `rare-diseases/.pnp/key` to `~/.opengoat/key` (mode 600) **before** the first sign-in.
-3. Sign in and attach: `og auth login --with github`, then `og attach rd`. The hub is invite-only while it is tested.
-4. Then:
+2. Sign in and attach: `og auth login --with github`, then `og attach rd`. The hub is invite-only while it is tested.
+3. Then:
 
 ```bash
 git clone https://github.com/brightburrow/raredx-agent.git
@@ -89,7 +88,7 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 
 - Tasks cost nothing and passages stay on your machine (og still sees your answers). The reader gets the same prompt as Claude, as a plain chat turn with no tools.
 - Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL, e.g. `qwen4-35b-a3b`), `effort` (sent as `reasoning_effort`), `max_tokens`.
-- **Qwen4 35B-A3B:** use `"effort": "xhigh"`. With the current rubric it scored 10/10 on the practice tasks at about 15 s a task (36 s at most), well inside the 10-minute lease. Before the rubric fix it over-claimed `causes` from a hypothesis once.
+- **Qwen4 35B-A3B:** use `"effort": "xhigh"`. With the current rubric it scored 10/10 on the practice tasks at about 15 s a task (36 s at most), well inside the 10-minute lease.
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
 - For any other local model, run `python3 scripts/og_kit.py run --backend lmstudio` first and compare with a Claude run. The kit reads `local_servers` from this checkout's `state/config.json`; from another worktree, pass `--config path/to/config.json`.
 
@@ -128,34 +127,18 @@ og points                                  # your standing (og leaderboard: publ
 
 Short version below; the full write-ups, tables and limits are in [docs/RESULTS.md](docs/RESULTS.md).
 
-**Current workflow (hub version 2, og claim tasks), offline kit, 10 Dec 2026:**
+Offline kit (10 practice tasks, fake og, real readers), 10 Dec 2026:
 
 | Reader | Score (10 tasks) | Median / max per task | Cost for 10 tasks |
 |---|---|---|---|
-| Sonnet 5.5 medium, current reader (#16, 2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
-| Gemini 4 Neon medium via agy (#18, 1 run) | 10/10 | 14 s / 19 s | 137K tokens (subscription, no $ figure) |
-| Qwen4 35B-A3B, LM Studio, `xhigh` (#18, 1 run) | 10/10 | 15 s / 36 s | $0 (28K tokens) |
-| Sonnet 5.5 medium, before #16 (4 runs) | 8–9/10 | 7 s / 9 s | $0.22–0.58 (405K tokens) |
+| Claude Sonnet 5.5, medium (2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
+| Gemini 4 Neon, medium, via agy (1 run) | 10/10 | 14 s / 19 s | 137K tokens (subscription, no $ figure) |
+| Qwen4 35B-A3B on LM Studio, `xhigh` (1 run) | 10/10 | 15 s / 36 s | $0 (28K tokens) |
 | Plain Sonnet 5.5 medium agent, no workflow (2 runs) | 9.5/10 both | ~12 s | $0.48–0.49 (1.4–2.5M tokens) |
-| Qwen4 35B-A3B, LM Studio, `xhigh` (before #16) | 9/10 | 19 s / 88 s | $0 |
 
-The current reader runs with its own short system prompt outside the repo (no Claude Code prompt, no CLAUDE.md), which cut tokens about 10x. The rubric also gained clearer `stated_differently` and hypothesis lines, written against this kit's own misses, so part of the score gain comes from that. The plain agent got the rd rules, the claim schema and og, and nothing else. It lost half a point in both runs for answering the passage that tries to instruct the reader, where it should have given it back.
+Against a plain Sonnet agent given only the rd rules, the claim schema and og, the workflow uses about 98% fewer tokens and costs about 87% less, and it scored higher. The plain agent lost half a point in both runs for answering a passage that tries to instruct the reader, where it should have given it back. Every workflow run finished far inside rd's 10-minute lease and kept doses out of its answers.
 
-Before #16, all runs finished far inside rd's 10-minute lease, gave back the passage that tries to instruct the reader, and kept the dose out. Both missed one hypothesis passage. Qwen over-claimed `causes`, and Sonnet answered `stated_differently`. These are 10 short synthetic tasks: see [the write-up](docs/RESULTS.md#og-claim-kit-qwen4-xhigh-vs-sonnet-55-medium-2026-12-10).
-
-### Earlier tests (retired rare.sh desk, 3–7 Dec 2026)
-
-These measured the old desk's unit kinds. They still show how the models and effort levels compare.
-
-| Test | Result |
-|---|---|
-| [Gemini, live units](docs/RESULTS.md#gemini-measured-on-live-units) | Micro-batching (`batch_size=3`) cut cost per unit by 41% against one unit per agent on Gemini 4 Neon Medium. Cost per *agreed* unit fell 40% ($0.3053 → $0.1836), with settled `trust` 0.75 (97th percentile). |
-| [Claude, routing (17 offline units)](docs/RESULTS.md#claude-offline-token-test-2026-12-03) | The zero-token fast paths and Haiku for LINK cut Sonnet-medium cost by 27% with no loss in accuracy. Sonnet high everywhere cost 42% more and Opus everywhere 120% more, for at most half a unit more correct. |
-| [Claude, this workflow vs. plain Sonnet + join.txt](docs/RESULTS.md#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03) | Same 17 units on a local fake desk: half the cost ($0.45 vs. $0.90) and 81% fewer tokens, 17 of 17 correct after the READ rubric fix, and no desk 429s. |
-| [READ model test (8 papers)](docs/RESULTS.md#read-model-test-2026-12-03) | Sonnet medium with the rubric's QUESTIONS line got 24 of 24 QUESTION pairs with no wrong claims, at a third of Opus's cost. Opus finds about twice as many claims; Haiku is not safe for READ. |
-| [Local model: Qwen4 35B-A3B on LM Studio](docs/RESULTS.md#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07) | Same two kits on an M1 Max, $0. At `xhigh`: 17/17 units, 12/12 READ QUESTION pairs, 0 wrong claims, matching Sonnet medium, but about 20× slower (56 min for 17 units, 6 min per paper). At its default `high` it made 5 wrong READ claims of 33. |
-
-All Claude and local-model tests were offline fixtures, not live tasks: treat them as a guide.
+Limits: these are 10 short synthetic tasks, not live ones, and some rubric lines were written against this kit's own misses. Treat them as a guide.
 
 ---
 
@@ -184,9 +167,7 @@ python3 -m unittest discover -s tests -v
 | `scripts/dashboard.py` | The local dashboard. |
 | `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/` | The offline kit. |
 | [state/config.example.json](./state/config.example.json) | Config template: consent, task limit, backend, routes, local servers. |
-| [docs/RESULTS.md](./docs/RESULTS.md) | Full test write-ups, including the retired desk's. |
-
-The retired desk's code (`run_raredx_cli.py`, the unit commands in `helper.py`, `compact-rubric.md`, `unit-schemas.md`, `benchmark.py replay`) is kept for its tests and results; it refuses live runs.
+| [docs/RESULTS.md](./docs/RESULTS.md) | Full test write-ups. |
 
 ## License
 
