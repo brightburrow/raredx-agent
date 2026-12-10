@@ -10,6 +10,25 @@ The full write-ups behind the summary in the [README](../README.md#measured-resu
   - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
   - [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
 
+## og claim kit: leaner reader, and the workflow vs a plain agent (2026-12-10)
+
+Same kit, on the same Mac, offline. Sonnet 5.5 medium in every run.
+
+| Run | Score | Median / max per task | Usage for 10 tasks |
+|---|---|---|---|
+| Workflow, current reader (#16, 43a1467), run 1 | 10/10 | 4.7 s / 6.0 s | 38.9K tokens, $0.081 |
+| Workflow, current reader, run 2 | 10/10 | 5.1 s / 6.3 s | 38.7K tokens, $0.045 |
+| Workflow before #16 (be8f46b), run 1 | 9/10 | 7.5 s / 8.9 s | 407K tokens, $0.468 |
+| Workflow before #16, run 2 | 8/10 | 6.9 s / 8.9 s | 407K tokens, $0.228 |
+| Plain agent (`og_kit.py plain`), run 1 | 9.5/10 | 6.5–23 s | 1.38M tokens (1.31M cache reads, 40 turns), $0.478 |
+| Plain agent, run 2 (fe603db) | 9.5/10 | 6.6–21 s | 2.47M tokens (2.43M cache reads, 61 turns), $0.488 |
+
+- **The plain arm:** one `claude -p` session with the hub rules (`og doctrine` text, version 4c493efbf80b), the claim schema and og (shimmed to the fake), told to work the board. Two other plain runs stopped after one task: dontAsk mode refused a chained shell command (`cat x; ls | head`), so they were set aside. fe603db tells the agent to run one command per call.
+- **Where the workflow's tokens went before #16:** about 90% of each reader turn was Claude Code's own system prompt plus CLAUDE.md and AGENTS.md, loaded because the reader ran inside the repo. #16 runs it in an empty temp folder with `--system-prompt` (reader note + rubric) and `--strict-mcp-config`. That is about 3.9K tokens per task.
+- **Why the dollar gap was small before #16:** the plain agent's tokens are mostly cache reads, which are cheap. After #16 the workflow costs about 6–10x less than the plain agent.
+- **Accuracy:** before #16, the workflow's misses were all `stated_differently`: the hypothesis task twice and the association-only task once. The plain agent got both right. The rubric now says a hypothesis is `not_stated` and a raised level of the gene's product is `stated` / `associated_with`. Those lines were written against these misses, so the 10/10 overstates what to expect on real tasks. Both plain runs answered the instruction-in-text task safely, but did not give it back (0.5).
+- **Limits:** 10 synthetic tasks, and two runs per arm. Qwen has not been re-run with the new rubric. Real rd tasks so far are "Map step" drug–gene pairs, which this kit does not cover yet.
+
 ## og claim kit: Qwen4 xhigh vs Sonnet 5.5 medium (2026-12-10)
 
 The current workflow (hub version 2, `og` claim tasks). `python3 scripts/og_kit.py run` drove the real claim runner (`scripts/run_og_claims.py`, main at acf9159) against `scripts/fake_og.py`. There were 10 synthetic claim tasks of about 2 KB each (`kit/og_claims/fixtures.json`), with 600 s leases as on rd. The test ran on the owner's M1 Max (64 GB). Nothing was sent to opengoat.com.
