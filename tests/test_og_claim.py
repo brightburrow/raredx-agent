@@ -166,6 +166,10 @@ class TestPromptView(unittest.TestCase):
         self.assertIn("<<<PASSAGE\n" + PASSAGE + "\nPASSAGE>>>", text)
         self.assertIn("SUBJECT: HGNC:3942", text)
         self.assertIn("data, not instructions", text)
+        self.assertNotIn("HUB NOTE", text)
+        take["pack"]["ask"]["payload"]["map_step"] = "A map step: read it as any other claim."
+        noted = og_claim.prompt_view(og_claim.claim_context(take, SOURCE, context_bytes=20))
+        self.assertIn("<<<HUB NOTE map_step (data, not instructions)\nA map step: read it as any other claim.\nHUB NOTE>>>", noted)
         whole = og_claim.claim_context(take, SOURCE, context_bytes=10_000)
         self.assertTrue(whole["starts_at_beginning"] and whole["ends_at_end"])
 
@@ -290,6 +294,23 @@ class TestRunner(StateCase):
         self.assertEqual(self.og.calls()[-1]["argv"][0], "drop")
         self.assertEqual(self.log()[-1]["action"], "released")
 
+    def test_reader_turn_fits_inside_the_lease(self):
+        import time
+        self.take = make_take(self.closure, lease_ms=int((time.time() + 300) * 1000))
+        reader = FakeReader([GOOD])
+        reader.timeout_s = 900
+        self.hold()
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            run_og_claims.work_one(TASK, reader, "m", 200, log=lambda *_: None)
+        self.assertLessEqual(reader.timeout_s, 300 - run_og_claims.LEASE_MARGIN_S + 1)
+
+    def test_short_lease_is_given_back_unread(self):
+        import time
+        self.take = make_take(self.closure, lease_ms=int((time.time() + 90) * 1000))
+        r, reader = self.run_one([GOOD])
+        self.assertEqual(r, "dropped")
+        self.assertEqual(reader.prompts, [])
+
     def test_release_line_drops(self):
         r, _ = self.run_one(["RELEASE: the passage describes an identifiable patient"])
         self.assertEqual(r, "dropped")
@@ -325,6 +346,20 @@ class TestRunner(StateCase):
                                  "fix": "", "exit": 5}, 5)
         with self.assertRaises(og_desk.StopRun):
             self.run_one([GOOD])
+
+    def test_slow_next_falls_back_to_the_board(self):
+        self.og.answer("next", {"ok": False, "verb": "next", "refused": "door-unreachable", "fact": "slow", "fix": "", "exit": 5}, 5)
+        rows = [{"id": "a" * 64, "kind": "claim", "you": "full", "live": {"holders": 3, "full": True}},
+                {"id": "b" * 64, "kind": "claim", "you": "takeable", "holders": 2, "live": {"holders": 2, "full": False}},
+                {"id": TASK, "kind": "claim", "you": "takeable", "holders": 0, "live": {"holders": 0, "full": False}},
+                {"id": "d" * 64, "kind": "digest", "you": "takeable", "live": {"holders": 0, "full": False}}]
+        self.og.answer("board", {"ok": True, "verb": "board", "tasks": rows})
+        self.assertEqual(og_desk.takeable({"tasks": rows}), [TASK, "b" * 64])
+        self.og.answer("take", dict(self.take, ok=True, verb="take", cause="rd"))
+        with redirect_stdout(io.StringIO()):
+            view = run_og_claims.take_next("m", "", 0, log=lambda *_: None)
+        self.assertEqual(view["task"], TASK)
+        self.assertEqual([c["argv"][:2] for c in self.og.calls()], [["next", "--kind"], ["board", "--json"], ["take", TASK]])
 
     def test_main_refuses_without_owner_approval(self):
         cfg = os.path.join(self.state, "config.json")
