@@ -425,6 +425,39 @@ class TestNoToolsClaudeTurn(unittest.TestCase):
         cmd = claude_cli.build_claude_cmd("claude", "P", "sonnet")
         self.assertEqual(cmd[cmd.index("--tools") + 1], claude_cli.SOLVER_TOOLS)
 
+    def test_system_replace_drops_the_default_prompt_and_mcp(self):
+        import claude_cli
+        cmd = claude_cli.build_claude_cmd("claude", "P", "sonnet", "medium", "", [], [], tools="",
+                                          system_replace="READER", bare_context=True)
+        self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "READER")
+        self.assertNotIn("--append-system-prompt", cmd)
+        self.assertIn("--strict-mcp-config", cmd)
+        cmd = claude_cli.build_claude_cmd("claude", "P", "sonnet", "medium", "SYS", [], [])
+        self.assertNotIn("--system-prompt", cmd)
+        self.assertNotIn("--strict-mcp-config", cmd)
+
+    def test_claude_reader_runs_outside_the_repo_with_its_own_prompt(self):
+        import claude_cli
+        seen = {}
+
+        def fake(*a, **kw):
+            seen.update(kw)
+            seen["cwd"], seen["append"] = a[7], a[4]
+            return "SUCCESS", "{}", {"total_tokens": 1}, "S1"
+        saved = claude_cli.invoke_claude
+        claude_cli.invoke_claude = fake
+        try:
+            d = run_og_claims.reader_dir()
+            r = run_og_claims.ClaudeReader("claude", "claude-sonnet-5-5", "medium", "RUBRIC", 60, d)
+            r.ask("PROMPT", True)
+        finally:
+            claude_cli.invoke_claude = saved
+        self.assertFalse(os.path.abspath(seen["cwd"]).startswith(os.path.abspath(run_og_claims.WORKSPACE) + os.sep))
+        self.assertEqual(os.listdir(seen["cwd"]), [])
+        self.assertEqual(seen["append"], "")
+        self.assertIn("RUBRIC", seen["system_replace"])
+        self.assertTrue(seen["bare_context"])
+
 
 if __name__ == "__main__":
     unittest.main()
