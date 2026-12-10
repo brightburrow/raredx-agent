@@ -186,28 +186,19 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     <div id="banner" class="banner" hidden></div>
     <div class="grid">
       <div class="field">
-        <label for="units">Units</label>
+        <label for="units">Tasks</label>
         <div class="stepper">
-          <button type="button" id="dec" aria-label="Fewer units">−</button>
+          <button type="button" id="dec" aria-label="Fewer tasks">−</button>
           <input id="units" type="number" min="1" max="50" value="5">
-          <button type="button" id="inc" aria-label="More units">+</button>
+          <button type="button" id="inc" aria-label="More tasks">+</button>
         </div>
-      </div>
-      <div class="field">
-        <label for="level">Level</label>
-        <select id="level">
-          <option value="">Any</option>
-          <option value="warmup">Warm-up</option>
-          <option value="solid">Solid</option>
-          <option value="hard">Hard</option>
-          <option value="open">Open</option>
-        </select>
       </div>
       <div class="field">
         <label for="backend">Backend</label>
         <select id="backend">
           <option value="">From config</option>
           <option value="claude">Claude</option>
+          <option value="agy">Gemini (Antigravity CLI)</option>
           <option value="mtplx">MTPLX (local)</option>
           <option value="lmstudio">LM Studio (local)</option>
         </select>
@@ -216,9 +207,9 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
         <label for="model">Model</label>
         <select id="model">
           <option value="">Recommended</option>
-          <option value="sonnet">Sonnet 5.5 for all</option>
-          <option value="opus">Opus 5.5 for all</option>
-          <option value="haiku">Haiku 5.5 for all</option>
+          <option value="sonnet">Sonnet 5.5</option>
+          <option value="opus">Opus 5.5</option>
+          <option value="haiku">Haiku 5.5</option>
         </select>
       </div>
       <div class="field">
@@ -230,27 +221,10 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
           <option value="high">High</option>
         </select>
       </div>
-      <div class="field wide">
-        <label id="kindLabel">Kind</label>
-        <div class="seg" id="kind" role="group" aria-labelledby="kindLabel">
-          <button type="button" data-v="" aria-pressed="true">Any</button>
-          <button type="button" data-v="link" aria-pressed="false">Link</button>
-          <button type="button" data-v="extract" aria-pressed="false">Extract</button>
-          <button type="button" data-v="review" aria-pressed="false">Review</button>
-          <button type="button" data-v="verify" aria-pressed="false">Verify</button>
-          <button type="button" data-v="read" aria-pressed="false">Read (full paper)</button>
-        </div>
-      </div>
-      <div class="field wide">
-        <label class="switch-row" for="archive">
-          <span class="switch"><input type="checkbox" id="archive"><span></span></span>
-          <span>Keep a local copy of each unit for offline replay <span class="muted small">(state/eval_archive/dashboard)</span></span>
-        </label>
-      </div>
     </div>
     <div class="actions">
       <button class="btn primary" id="start">Start</button>
-      <button class="btn plain" id="stopSoft" hidden>Stop after this unit</button>
+      <button class="btn plain" id="stopSoft" hidden>Stop after this task</button>
       <button class="btn danger" id="stopNow" hidden>Stop now</button>
       <span id="formMsg" class="msg" role="status"></span>
     </div>
@@ -361,7 +335,6 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       if (after) after();
     });
   }
-  seg("kind", "kind");
   seg("filter", "filter", function () { state.shown = 100; renderRows(); });
 
   function clampUnits(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(50, v)); }
@@ -369,14 +342,14 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   $("inc").onclick = function () { $("units").value = clampUnits(clampUnits($("units").value) + 1); };
   $("units").onchange = function () { $("units").value = clampUnits($("units").value); };
 
-  // A local server (MTPLX, LM Studio) uses the model it has loaded: the Claude model choice does not apply
+  // The model choice is for Claude: Gemini uses og_routing.claim_agy, a local server the model it has loaded
   var cfgBackend = "";
   var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", mtplx: "MTPLX", lmstudio: "LM Studio" };
   function syncModel() {
     var b = $("backend").value || cfgBackend;
-    var local = b === "mtplx" || b === "lmstudio";
-    $("model").disabled = local;
-    if (local) $("model").value = "";
+    var notClaude = !!b && b !== "claude";
+    $("model").disabled = notClaude;
+    if (notClaude) $("model").value = "";
     $("backend").options[0].textContent = cfgBackend ? "From config (" + (BACKEND_NAMES[cfgBackend] || cfgBackend) + ")" : "From config";
   }
   $("backend").onchange = syncModel;
@@ -385,8 +358,8 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
 
   $("start").onclick = function () {
     var body = {
-      max_units: clampUnits($("units").value), kind: state.kind, level: $("level").value,
-      backend: $("backend").value, model: $("model").value, effort: $("effort").value, archive: $("archive").checked
+      max_units: clampUnits($("units").value),
+      backend: $("backend").value, model: $("model").value, effort: $("effort").value
     };
     $("start").disabled = true;
     say("Starting…");
@@ -438,8 +411,8 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       } else { $("runMeta").textContent = ""; }
 
       var banner = $("banner");
-      if (!c.exists) { banner.hidden = false; banner.textContent = "state/config.json is missing. Copy state/config.example.json, read join.txt and set owner_approved."; }
-      else if (!c.owner_approved) { banner.hidden = false; banner.textContent = "owner_approved is false in state/config.json, so the runner won't take units."; }
+      if (!c.exists) { banner.hidden = false; banner.textContent = "state/config.json is missing. Copy state/config.example.json, read opengoat.com/join.txt and the rd rules (og doctrine --hub rd), and set owner_approved."; }
+      else if (!c.owner_approved) { banner.hidden = false; banner.textContent = "owner_approved is false in state/config.json, so the runner won't take tasks."; }
       else { banner.hidden = true; }
 
       if (!defaultsSet && c.exists) { $("units").value = clampUnits(c.max_units_per_run); defaultsSet = true; }
@@ -447,7 +420,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
 
       var routes = $("routes"); routes.textContent = "";
       if (c.routes && !c.routes.error) {
-        ["link", "extract", "review", "verify", "read"].forEach(function (k) {
+        ["claim"].forEach(function (k) {
           var rt = c.routes[k]; if (!rt) return;
           var s1 = el("span"); s1.appendChild(el("b", null, cap(k))); s1.appendChild(document.createTextNode(" " + modelName(rt.model) + " · " + rt.effort));
           routes.appendChild(s1);

@@ -58,14 +58,27 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(cmd[3:], ["--max-units", "5"])
 
     def test_all_options(self):
-        cmd = dashboard.build_command({"max_units": "3", "kind": "read", "level": "hard", "model": "sonnet",
-                                       "effort": "high", "archive": True}, 5)
-        self.assertEqual(cmd[3:], ["--max-units", "3", "--kind", "read", "--level", "hard", "--model", "sonnet",
-                                   "--effort", "high", "--archive", "--archive-tag", "dashboard"])
+        cmd = dashboard.build_command({"max_units": "3", "backend": "claude", "model": "sonnet", "effort": "high"}, 5)
+        self.assertTrue(cmd[2].endswith("run_og_claims.py"))
+        self.assertEqual(cmd[3:], ["--max-units", "3", "--backend", "claude", "--model", "sonnet", "--effort", "high"])
+
+    def test_gemini_and_local_backends(self):
+        self.assertEqual(dashboard.build_command({"backend": "agy"}, 5)[3:], ["--max-units", "5", "--backend", "agy"])
+        self.assertEqual(dashboard.build_command({"backend": "lmstudio"}, 5)[3:],
+                         ["--max-units", "5", "--backend", "lmstudio"])
+        for b in ("agy", "lmstudio", "mtplx"):
+            with self.assertRaises(ValueError):
+                dashboard.build_command({"backend": b, "model": "sonnet"}, 5)
+        with self.assertRaises(ValueError):  # the config's backend counts when the form leaves it empty
+            dashboard.build_command({"model": "sonnet"}, 5, cfg_backend="agy")
+
+    def test_old_desk_fields_are_not_passed(self):
+        cmd = dashboard.build_command({"kind": "read", "level": "hard", "archive": True}, 5)
+        self.assertEqual(cmd[3:], ["--max-units", "5"])
 
     def test_rejects_bad_input(self):
-        for bad in ({"max_units": 0}, {"max_units": 51}, {"max_units": "x"}, {"kind": "hypothesize"},
-                    {"model": "opus; rm -rf /"}, {"effort": "max"}, {"level": "--allow-upstream-drift"}):
+        for bad in ({"max_units": 0}, {"max_units": 51}, {"max_units": "x"}, {"backend": "gemini; rm"},
+                    {"model": "opus; rm -rf /"}, {"effort": "max"}):
             with self.assertRaises(ValueError, msg=bad):
                 dashboard.build_command(bad, 5)
 

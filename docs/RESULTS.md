@@ -10,6 +10,21 @@ The full write-ups behind the summary in the [README](../README.md#measured-resu
   - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
   - [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
 
+## og claim kit: all backends after the full og port (PR #18, 2026-12-10)
+
+Same 10 tasks, same Mac, offline, at commits 387b511 (Claude, Gemini) and 0d87de6 (Qwen).
+
+| Backend | Score | Median / max per task | Usage for 10 tasks |
+|---|---|---|---|
+| Claude, Sonnet 5.5 medium | 10/10 | 5.4 s / 8.6 s | 39.1K tokens, $0.080 |
+| Gemini 4 Neon medium via `agy -p` 1.5.28 | 10/10 | 13.9 s / 19.4 s | 137K tokens (agy reports no cost) |
+| Qwen4 35B-A3B, LM Studio, `xhigh` (0d87de6) | 10/10 | 14.7 s / 35.5 s | 28K tokens, $0 |
+
+- Gemini uses about 3.5x Claude's tokens per task. agy has no system-prompt flag, so the rubric goes in every first prompt, and its usage counts thinking tokens.
+- All three gave back the passage that tries to instruct the reader, kept the dose out, and answered the hypothesis `not_stated`. Qwen's earlier miss (`causes` from a hypothesis) did not recur with the new rubric.
+- Loading Qwen from the external drive took 7 minutes, and the first try after the drive was remounted timed out at 99%.
+- One run each, on the kit the rubric was tuned on.
+
 ## og claim kit: leaner reader, and the workflow vs a plain agent (2026-12-10)
 
 Same kit, on the same Mac, offline. Sonnet 5.5 medium in every run.

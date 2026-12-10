@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Local dashboard for the headless runner: start and stop runs, follow the live log, and see every
-unit in state/run_log.jsonl with its tokens and cost.
+"""Local dashboard for the claim runner (hub version 2, OpenGoat og): start and stop runs, follow the live log,
+and see every task in state/run_log.jsonl with its tokens and cost.
 
     python3 scripts/dashboard.py            # then open http://127.0.0.1:8765
 
-Standard library only. It listens on 127.0.0.1 and nowhere else, and it never talks to the desk itself:
-"Start" launches scripts/run_raredx_cli.py, which keeps every rule it already enforces (owner approval in
-state/config.json, the shared >= 3.5 s pacing in helper.py, one unit in hand at a time, the unit limit,
-STOP / 410 handling). The dashboard adds one rule of its own: only one runner at a time, including runners
-started from a terminal.
+Standard library only. It listens on 127.0.0.1 and nowhere else, and it never talks to og itself:
+"Start" launches scripts/run_og_claims.py (Claude, Gemini through agy, or a local MTPLX / LM Studio server),
+which keeps every rule it already enforces (owner approval in state/config.json, the paced and logged og
+wrappers in helper.py, one task in hand at a time, the task limit, og's stop answers). The dashboard adds one
+rule of its own: only one runner at a time, including runners started from a terminal.
 
 Stopping:
-  - "Stop after this unit" writes state/stop_requested; the runner finishes the unit in hand and ends.
-  - "Stop now" ends the runner and its model call, then hands back any unit still held through the paced
-    `helper.py release` (reason `other`), so no lease is left to expire.
+  - "Stop after this unit" writes state/stop_requested; the runner finishes the task in hand and ends.
+  - "Stop now" ends the runner and its model call, then gives back any task still held through the paced
+    `helper.py og-drop`, so no lease is left to run out.
 """
 
 import argparse
@@ -40,12 +40,12 @@ STOP_FILE = os.path.join(STATE_DIR, "stop_requested")
 DASH_DIR = os.path.join(STATE_DIR, "dashboard")
 RUNS_DIR = os.path.join(DASH_DIR, "runs")
 RUNS_INDEX = os.path.join(DASH_DIR, "runs.json")
-RUNNER_PY = os.path.join(SCRIPTS_DIR, "run_raredx_cli.py")
+RUNNER_PY = os.path.join(SCRIPTS_DIR, "run_og_claims.py")
+RUNNER_NAMES = ("run_og_claims.py", "run_raredx_cli.py")  # the old runner too: one runner at a time
 HELPER_PY = os.path.join(SCRIPTS_DIR, "helper.py")
 PAGE_PATH = os.path.join(SCRIPTS_DIR, "dashboard.html")
 
-KINDS = ("link", "extract", "review", "verify", "read")
-LEVELS = ("warmup", "solid", "hard", "open")
+KINDS = ("claim",)
 MODELS = ("sonnet", "opus", "haiku")
 BACKENDS = ("claude", "agy", "mtplx", "lmstudio")
 LOCAL_BACKENDS = ("mtplx", "lmstudio")
@@ -179,19 +179,11 @@ def config_view() -> dict:
     routes = {}
     backend = ""
     try:
-        import run_raredx_cli as rc  # local import: it reads nothing at import time
-        backend = rc.pick_backend("", cfg)
-        routing = rc.routing_for_backend(cfg, backend)
-        for k in KINDS:
-            if backend in LOCAL_BACKENDS:
-                # No request to the server here (this runs on every page refresh): an empty model is
-                # the one the server has loaded, which the runner finds when it starts.
-                m, e, p = rc.local_llm.resolve_local_route(routing, k, "", "", "")
-                m = m or "loaded model"
-            else:
-                m, e, p = rc.resolve_route(routing, k, "", "", str(cfg.get("pnp_model") or ""),
-                                           effort_in_pnp=backend != "claude")
-            routes[k] = {"model": m, "effort": e, "pnp_model": p}
+        import run_og_claims as roc  # local import: it reads nothing at import time
+        backend = roc.default_backend(cfg)
+        r = roc.claim_route(cfg, backend)  # no request to a local server here (this runs on every refresh)
+        routes["claim"] = {"model": r.get("model") or "loaded model", "effort": r.get("effort") or "",
+                           "pnp_model": r.get("pnp_model") or ""}
     except Exception as exc:  # noqa: BLE001 - the page still works without the routes
         routes = {"error": str(exc)[:200]}
     return {
@@ -203,11 +195,10 @@ def config_view() -> dict:
     }
 
 
-def route_pnp_model(kind: str) -> str:
-    """The PNP_MODEL a release of a held unit of this kind should report (the model that would read it)."""
+def route_pnp_model(kind: str = "claim") -> str:
+    """The OG_MODEL a drop of a held task should report (the model that would read it)."""
     view = config_view()
-    routes = view.get("routes") or {}
-    r = routes.get(kind) or routes.get("extract") or {}
+    r = (view.get("routes") or {}).get("claim") or {}
     return r.get("pnp_model") or ("unknown" if view.get("backend") in LOCAL_BACKENDS else "claude-sonnet-5-5")
 
 
@@ -240,15 +231,15 @@ def external_runner_pids(exclude: set) -> list:
         pid, cmd = int(m.group(1)), m.group(2)
         if pid in exclude or pid == os.getpid():
             continue
-        if "run_raredx_cli.py" in cmd and "--dry-run" not in cmd:
+        if any(n in cmd for n in RUNNER_NAMES) and "--dry-run" not in cmd:
             pids.append(pid)
     return pids
 
 
 def held_units() -> list:
-    """Units held now (local files only; this sends nothing to the desk)."""
+    """Claim tasks held now (local files only; this sends nothing to og)."""
     try:
-        res = subprocess.run([sys.executable, HELPER_PY, "held"], cwd=WORKSPACE, capture_output=True,
+        res = subprocess.run([sys.executable, HELPER_PY, "og-held", "--json"], cwd=WORKSPACE, capture_output=True,
                              text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return []
@@ -259,52 +250,41 @@ def held_units() -> list:
         except ValueError:
             continue
         if isinstance(row, dict) and row.get("id"):
+            row.setdefault("seconds_remaining", row.get("lease_s"))
             rows.append(row)
     return rows
 
 
 def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
-    """Validate the form and turn it into run_raredx_cli.py arguments. Raises ValueError on bad input.
+    """Validate the form and turn it into run_og_claims.py arguments. Raises ValueError on bad input.
 
     cfg_backend is the backend state/config.json picks, used when the form leaves the backend to the config."""
     try:
         raw = opts.get("max_units")
         n = int(cfg_cap if raw is None or raw == "" else raw)
     except (TypeError, ValueError):
-        raise ValueError("Units must be a whole number.")
+        raise ValueError("Tasks must be a whole number.")
     if not 1 <= n <= MAX_UNITS_CEILING:
-        raise ValueError(f"Units must be between 1 and {MAX_UNITS_CEILING}.")
+        raise ValueError(f"Tasks must be between 1 and {MAX_UNITS_CEILING}.")
     cmd = [sys.executable, "-u", RUNNER_PY, "--max-units", str(n)]
     backend = (opts.get("backend") or "").strip().lower()
     if backend:
         if backend not in BACKENDS:
             raise ValueError("Unknown backend.")
         cmd += ["--backend", backend]
-    kind = (opts.get("kind") or "").strip().lower()
-    if kind:
-        if kind not in KINDS:
-            raise ValueError("Unknown unit kind.")
-        cmd += ["--kind", kind]
-    level = (opts.get("level") or "").strip().lower()
-    if level:
-        if level not in LEVELS:
-            raise ValueError("Unknown level.")
-        cmd += ["--level", level]
     model = (opts.get("model") or "").strip().lower()
     if model:
         if model not in MODELS:
             raise ValueError("Unknown model.")
-        if (backend or cfg_backend) in LOCAL_BACKENDS:
-            raise ValueError("The model choice is for Claude. A local server uses the model it has loaded "
-                             "(or local_servers in state/config.json).")
+        if (backend or cfg_backend or "claude") != "claude":
+            raise ValueError("The model choice is for Claude. Gemini uses og_routing.claim_agy, and a local server "
+                             "the model it has loaded (local_servers in state/config.json).")
         cmd += ["--model", model]
     effort = (opts.get("effort") or "").strip().lower()
     if effort:
         if effort not in EFFORTS:
             raise ValueError("Unknown effort.")
         cmd += ["--effort", effort]
-    if opts.get("archive"):
-        cmd += ["--archive", "--archive-tag", "dashboard"]
     return cmd
 
 
@@ -360,12 +340,12 @@ class Runner:
             others = external_runner_pids(exclude=set())
             if others:
                 raise RuntimeError("A runner started outside the dashboard is still running "
-                                   f"(pid {', '.join(map(str, others))}). Only one runner may hold units at a time.")
+                                   f"(pid {', '.join(map(str, others))}). Only one runner may hold tasks at a time.")
             cfg = config_view()
             if not cfg["exists"]:
                 raise RuntimeError("state/config.json is missing. Copy state/config.example.json first.")
             if not cfg["owner_approved"]:
-                raise RuntimeError("owner_approved is false in state/config.json, so the runner will not take units.")
+                raise RuntimeError("owner_approved is false in state/config.json, so the runner will not take tasks.")
             cmd = build_command(opts, cfg["max_units_per_run"], cfg.get("backend") or "")
             if os.path.isfile(STOP_FILE):
                 os.remove(STOP_FILE)
@@ -432,7 +412,7 @@ class Runner:
             with open(STOP_FILE, "w", encoding="utf-8") as f:
                 f.write(now_iso() + "\n")
             self.stopping = "graceful"
-            self.note = "The run will end after the unit in hand."
+            self.note = "The run will end after the task in hand."
             return self.note
 
     def stop_now(self) -> str:
@@ -456,7 +436,7 @@ class Runner:
                 pass
             time.sleep(0.5)
         released = release_held(note="dashboard_stop_now")
-        self.note = ("Stopped. " + (f"Released {', '.join(released)}." if released else "No unit was held."))
+        self.note = ("Stopped. " + (f"Gave back {', '.join(released)}." if released else "No task was held."))
         return self.note
 
     def status(self) -> dict:
@@ -475,15 +455,15 @@ class Runner:
 
 
 def release_held(note: str) -> list:
-    """Hand back every unit still held, through helper.py (paced; logged in state/run_log.jsonl)."""
+    """Give back every claim task still held, through helper.py og-drop (paced; logged in state/run_log.jsonl)."""
     done = []
+    pnp = route_pnp_model()
     for row in held_units():
-        uid = row["id"]
-        kind = row.get("kind") or "extract"
-        res = subprocess.run([sys.executable, HELPER_PY, "release", uid, "other", "--model", route_pnp_model(kind),
-                              "--note", note], cwd=WORKSPACE, capture_output=True, text=True, timeout=180)
+        task = row["id"]
+        res = subprocess.run([sys.executable, HELPER_PY, "og-drop", task, f"stopped from the dashboard ({note})",
+                              "--model", pnp], cwd=WORKSPACE, capture_output=True, text=True, timeout=180)
         if res.returncode in (0, 3):
-            done.append(uid)
+            done.append(task)
     return done
 
 
@@ -502,8 +482,8 @@ def last_result_line(rel_log: str) -> str:
     except OSError:
         return ""
     for ln in reversed(tail):
-        if ln.startswith("Finished run") or ln.startswith("Refusing") or ln.startswith("Stopping:") \
-                or ln.startswith("Error:") or "failed" in ln:
+        if ln.startswith(("{\"done\"", "Finished run", "Refusing", "Stopping:", "Stop requested", "Error:",
+                          "og says stop", "og refused", "Nothing to do", "The door stayed closed")) or "failed" in ln:
             return ln.strip()[:200]
     return ""
 

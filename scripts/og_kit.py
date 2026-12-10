@@ -140,16 +140,24 @@ def run(args) -> int:
     os.environ["RAREDX_OG"] = os.path.join(HERE, "fake_og.py")
     os.environ["FAKE_OG_KIT"] = workdir
     real_cfg = {}
-    if os.path.exists(run_og_claims.CONFIG_PATH):
-        with open(run_og_claims.CONFIG_PATH, "r", encoding="utf-8") as f:
+    src_cfg = getattr(args, "config", "") or run_og_claims.CONFIG_PATH
+    if os.path.exists(src_cfg):
+        with open(src_cfg, "r", encoding="utf-8") as f:
             real_cfg = json.load(f)
+    elif getattr(args, "config", ""):
+        print(f"No config at {src_cfg}", file=sys.stderr)
+        return 2
+    if args.backend in ("lmstudio", "mtplx") and args.backend not in (real_cfg.get("local_servers") or {}):
+        print(f"Note: no local_servers.{args.backend} in {src_cfg}: using the built-in defaults (pass --config "
+              "with the config that names your server's port and model)", file=sys.stderr)
     cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing") if k in real_cfg}
     cfg.update({"owner_approved": True, "max_units_per_run": len(index)})  # offline: no hub, nothing handed in
     cfg_path = os.path.join(state, "config.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
     argv = ["--config", cfg_path, "--backend", args.backend]
-    for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout)):
+    for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
+                    ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", ""))):
         if v:
             argv += [flag, v]
     print(f"Kit folder: {workdir} ({len(index)} tasks)")
@@ -244,7 +252,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     pr = sub.add_parser("run")
-    pr.add_argument("--backend", default="claude", choices=("claude", "mtplx", "lmstudio"))
+    pr.add_argument("--backend", default="claude", choices=("claude", "agy", "mtplx", "lmstudio"))
+    pr.add_argument("--claude-bin", default="")
+    pr.add_argument("--agy-bin", default="")
+    pr.add_argument("--config", default="", help="Read local_servers and og_routing from this config "
+                                                 "(default: state/config.json of this checkout)")
     pr.add_argument("--model", default="")
     pr.add_argument("--effort", default="")
     pr.add_argument("--timeout", default="")

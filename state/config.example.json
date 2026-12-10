@@ -1,31 +1,16 @@
 {
   "owner_approved": false,
   "approved_at": "",
-  "max_units_per_run": 15,
+  "max_units_per_run": 5,
   "batch_size": 3,
-  "archive_for_eval": false,
-  "default_kinds": ["extract", "review"],
-  "default_level": "",
-  "cli_backend": "claude",
-  "pnp_model": "claude-sonnet-5-5",
-  "pnp_link": "off",
-  "min_request_interval_s": 3.5,
-  "cli_routing": {
-    "link": {"model": "claude-haiku-5-5", "effort": "low", "pnp_model": "claude-haiku-5-5"},
-    "extract": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"},
-    "review": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"},
-    "verify": {"model": "claude-sonnet-5-5", "effort": "high", "pnp_model": "claude-sonnet-5-5"},
-    "read": {"model": "claude-sonnet-5-5", "effort": "medium", "pnp_model": "claude-sonnet-5-5"}
+  "og_backend": "claude",
+  "og_pnp_model": "",
+  "og_routing": {
+    "claim": {"model": "claude-sonnet-5-5", "effort": "medium"},
+    "claim_agy": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"}
   },
   "local_servers": {
-    "mtplx": {"base_url": "http://127.0.0.1:8000/v1", "model": "mtplx", "pnp_model": "", "effort": "", "max_tokens": 16384},
-    "lmstudio": {"base_url": "http://127.0.0.1:1234/v1", "model": "", "pnp_model": "", "effort": "", "max_tokens": 16384}
-  },
-  "cli_routing_agy": {
-    "extract": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
-    "review": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
-    "verify": {"model": "gemini-4-neon", "effort": "medium", "pnp_model": "gemini-4-neon-medium"},
-    "read": {"model": "gemini-4-neon", "effort": "high", "pnp_model": "gemini-4-neon-high"},
-    "link": {"model": "gemini-4-neon", "effort": "low", "pnp_model": "gemini-4-neon-low"}
+    "lmstudio": {"base_url": "http://127.0.0.1:1234/v1", "model": "", "pnp_model": "", "effort": "xhigh", "max_tokens": 32768},
+    "mtplx": {"base_url": "http://127.0.0.1:8000/v1", "model": "mtplx", "pnp_model": "", "effort": "", "max_tokens": 16384}
   }
 }

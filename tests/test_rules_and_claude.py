@@ -9,6 +9,8 @@ import datetime
 import io
 import json
 import os
+
+os.environ.setdefault("RAREDX_ALLOW_RETIRED_DESK", "1")  # these tests drive the retired desk on purpose
 import subprocess
 import sys
 import tempfile
@@ -482,12 +484,15 @@ class TestRouting(unittest.TestCase):
         cfg2 = {"cli_routing_claude": {"extract": {"model": "sonnet", "effort": "low"}}, "cli_routing": cfg["cli_routing"]}
         self.assertEqual(run_raredx_cli.routing_for_backend(cfg2, "claude"), cfg2["cli_routing_claude"])
 
-    def test_example_config_routes_are_claude(self):
+    def test_example_config_is_for_og_claim_tasks(self):
+        import run_og_claims
         with open(os.path.join(ROOT, "state", "config.example.json"), encoding="utf-8") as f:
             cfg = json.load(f)
-        self.assertEqual(cfg["cli_backend"], "claude")
-        self.assertEqual(run_raredx_cli.routing_for_backend(cfg, "claude"), cfg["cli_routing"])
-        self.assertTrue(all(r["model"].startswith("gemini") for r in run_raredx_cli.routing_for_backend(cfg, "agy").values()))
+        self.assertFalse(cfg["owner_approved"])
+        self.assertEqual(run_og_claims.default_backend(cfg), "claude")
+        self.assertEqual(run_og_claims.claim_route(cfg, "claude")["model"], "claude-sonnet-5-5")
+        self.assertTrue(run_og_claims.claim_route(cfg, "agy")["model"].startswith("gemini"))
+        self.assertEqual(run_og_claims.claim_route(cfg, "lmstudio")["effort"], "xhigh")
 
 
 class TestBenchmarkRates(unittest.TestCase):
