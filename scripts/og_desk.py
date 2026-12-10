@@ -212,6 +212,16 @@ def next_task(kind: str = DEFAULT_KIND, model: str = "", level: str = "") -> dic
     return obj
 
 
+def take(task: str, model: str = "") -> dict:
+    """Take one chosen task (og take <t>), e.g. one read on og board or og show. Same answer as next_task."""
+    if not TASK_ID_RE.match(str(task or "")):
+        raise Refused("bad-task", "a task id is 8 to 64 lower-case hex characters", "copy the id from og board", 2, {})
+    obj = run_og(["take", task], model=model)
+    if not TASK_ID_RE.match(str(obj.get("task") or "")):
+        raise Refused("og-garbled", "og take answered without a task id", "og status", 2, obj)
+    return obj
+
+
 def wait(timeout_s: int = 1800, model: str = "") -> dict:
     """Block, with no model involved, until a task is takeable (then the same answer as next_task)."""
     return run_og(["wait", "--timeout", str(int(timeout_s))], model=model, timeout=timeout_s + 60)

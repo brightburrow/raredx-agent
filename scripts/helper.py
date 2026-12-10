@@ -1607,11 +1607,14 @@ def og_answer_file(task: str, given: str = "") -> str:
     return str(og_load_take(task).get("file") or "")
 
 
-def og_take_task(kind: str, model: str, level: str = "", wait_s: int = 0) -> dict:
+def og_take_task(kind: str, model: str, level: str = "", wait_s: int = 0, task: str = "") -> dict:
     """Take one task (og next, or og wait), save the take, and give back an unexpected kind. Returns the task view.
     Raises og_desk errors (NothingToDo when the board has nothing for this account)."""
     og = _og()
-    take = og.wait(wait_s, model) if wait_s else og.next_task(kind, model, level)
+    if task:
+        take = og.take(task, model)
+    else:
+        take = og.wait(wait_s, model) if wait_s else og.next_task(kind, model, level)
     view = og.task_view(take)
     os.makedirs(OG_STATE_DIR, exist_ok=True)
     _save_json(og_take_path(view["task"]), take)
@@ -1645,7 +1648,7 @@ def _og_fail(e, task: str = "") -> int:
 def cmd_og_next(args: argparse.Namespace) -> int:
     og = _og()
     try:
-        view = og_take_task(args.kind, args.model, args.level, args.wait)
+        view = og_take_task(args.kind, args.model, args.level, args.wait, getattr(args, "task", ""))
     except og.NothingToDo as e:
         print(f"OG_NOTHING {e.fact}")
         return 4
@@ -1932,6 +1935,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_on.add_argument("--level", default="")
     p_on.add_argument("--wait", type=int, default=0, help="Instead of next: og wait up to this many seconds (no model involved)")
     p_on.set_defaults(func=cmd_og_next)
+
+    p_ot = sub.add_parser("og-take", help="og take <task>: take one chosen task (from og board or og show); same output as og-next")
+    p_ot.add_argument("task")
+    p_ot.add_argument("--model", required=True)
+    p_ot.add_argument("--kind", default="claim", help="Give it back unless it is this kind (default: claim)")
+    p_ot.set_defaults(func=cmd_og_next, level="", wait=0)
 
     p_oc = sub.add_parser("og-check", help="og check <task> [<file>]: the hub's door check, run on this machine")
     p_oc.add_argument("task")
