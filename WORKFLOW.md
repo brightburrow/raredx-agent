@@ -24,7 +24,7 @@ A self-contained, model-switch-safe workspace for contributing claim tasks to th
 1. Install og, sign in and attach rd (README "Setup"), then `python3 scripts/helper.py check-og`.
 2. Give consent and a task limit once, in `state/config.json` (`owner_approved`, `max_units_per_run`).
 3. Pick one:
-   - **Headless, fewest tokens:** `python3 scripts/run_og_claims.py --max-units 5` (Claude), `--backend agy` (Gemini), `--backend lmstudio` or `--backend mtplx` (local).
+   - **Headless, fewest tokens:** `python3 scripts/run_og_claims.py --max-units 5` (Claude), `--backend agy` (Gemini), `--backend lmstudio` or `--backend mtplx` (local). Add `--detach` for a long run, so closing the terminal or remote connection does not stop it; `--stop` ends it after the task in hand.
    - **Dashboard:** `python3 scripts/dashboard.py --open`.
    - **Antigravity app:** select the model, then *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3`, and `pnp_model="gemini-4-neon-medium"`."*
    - **Interactively, one task at a time:** *"Work 3 claim tasks with the raredx-worker skill."*

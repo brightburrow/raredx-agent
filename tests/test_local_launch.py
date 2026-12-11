@@ -114,3 +114,54 @@ class TestLaunch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDetach(unittest.TestCase):
+    def test_plist_runs_once_and_is_never_restarted(self):
+        cmd = run_og_claims.detach_command(["--backend", "lmstudio", "--max-units", "175"])
+        self.assertEqual(cmd[-4:], ["--backend", "lmstudio", "--max-units", "175"])
+        self.assertNotIn("--detach", cmd)
+        p = run_og_claims.detach_plist(cmd, "/tmp/x.log", {"PATH": "/usr/bin:/a", "HOME": "/h", "SECRET": "s"})
+        self.assertTrue(p["RunAtLoad"])
+        self.assertFalse(p["KeepAlive"])
+        self.assertEqual(p["Label"], run_og_claims.DETACH_LABEL)
+        self.assertEqual(p["EnvironmentVariables"], {"PATH": "/usr/bin:/a", "HOME": "/h"})
+
+    def test_detach_passes_the_other_arguments_on(self):
+        with mock.patch.object(run_og_claims, "load_config", return_value={"owner_approved": True}), \
+             mock.patch.object(run_og_claims, "detach", return_value=0) as d, \
+             mock.patch.object(run_og_claims, "run") as r:
+            rc = run_og_claims.main(["--backend", "lmstudio", "--detach", "--max-units", "7"])
+        self.assertEqual(rc, 0)
+        d.assert_called_once_with(["--backend", "lmstudio", "--max-units", "7"])
+        r.assert_not_called()
+
+    def test_detach_still_needs_owner_approval(self):
+        with mock.patch.object(run_og_claims, "load_config", return_value={"owner_approved": False}), \
+             mock.patch.object(run_og_claims, "detach") as d:
+            self.assertEqual(run_og_claims.main(["--detach"]), 2)
+        d.assert_not_called()
+
+    def test_detached_child_outlives_its_parent_session(self):
+        if sys.platform == "darwin":
+            self.skipTest("launchd path; the new-session path is tested off macOS")
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(run_og_claims, "WORKSPACE", d), \
+             mock.patch.object(run_og_claims, "detach_command",
+                               return_value=[sys.executable, "-c", "import os; print(os.getsid(0))"]):
+            self.assertEqual(run_og_claims.detach([]), 0)
+            import glob
+            import time
+            log = glob.glob(os.path.join(d, "state", "og-run-*.log"))[0]
+            for _ in range(50):
+                if open(log).read().strip():
+                    break
+                time.sleep(0.1)
+            self.assertNotEqual(int(open(log).read().strip()), os.getsid(0))
+
+    def test_stop_writes_the_stop_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            stop = os.path.join(d, "state", "stop_requested")
+            with mock.patch.object(run_og_claims, "STOP_FILE", stop):
+                self.assertEqual(run_og_claims.main(["--stop"]), 0)
+            self.assertTrue(os.path.exists(stop))
