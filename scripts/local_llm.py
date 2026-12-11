@@ -14,10 +14,13 @@ The runner renews the lease before each request (helper.py beat skips itself whe
 rebuilds and checks the answer itself, and alone submits or releases.
 """
 
+import glob
 import ipaddress
 import json
 import os
 import re
+import signal
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -45,6 +48,10 @@ KINDS = ("link", "extract", "review", "verify", "read")
 LOOKUP_KINDS = ("drug", "drug_read", "target", "disease", "phenotype")
 
 DEFAULT_MAX_TOKENS = 16384
+# A 37 GB model read from a slow external drive took 7-10 minutes to load on the owner's Mac.
+DEFAULT_LAUNCH_WAIT_S = 900
+# In a `launch` command: the newest llama-server that LM Studio ships in ~/.lmstudio/extensions/backends
+LMSTUDIO_LLAMA_SERVER = "{lmstudio_llama_server}"
 DEFAULT_MAX_TURNS = 16
 # A lease lasts 20 minutes and helper.py beat renews it unless it was renewed under 5 minutes ago, so at least
 # 15 minutes are left when a request starts (a beat runs before each one): 14 minutes keeps a minute to spare.
@@ -134,6 +141,8 @@ def server_settings(cfg: dict, backend: str) -> dict:
         "max_tokens": int(over.get("max_tokens") or DEFAULT_MAX_TOKENS),
         "temperature": over.get("temperature"),
         "api_key_env": str(over.get("api_key_env") or "").strip(),
+        "launch": [str(a) for a in (over.get("launch") or []) if str(a)],
+        "launch_wait_s": int(over.get("launch_wait_s") or DEFAULT_LAUNCH_WAIT_S),
     }
     return out
 
@@ -508,3 +517,99 @@ def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, s
                                                         "draft until it prints OK, then reply DONE, or reply "
                                                         "RELEASE:<why>."})
     return ("SUCCESS" if built_ok else "ERROR"), ("DONE" if built_ok else "turn limit reached"), usage, messages
+
+
+# ----------------------------------------------------------------------------- starting the server
+
+def find_lmstudio_llama_server(home: str = "") -> str:
+    """The newest llama-server binary bundled with LM Studio (its own llama.cpp engine), or ''."""
+    root = os.path.join(home or os.path.expanduser("~"), ".lmstudio", "extensions", "backends")
+    found = [p for p in glob.glob(os.path.join(root, "*", "llama-server")) + glob.glob(os.path.join(root, "*", "*", "llama-server"))
+             if os.path.isfile(p) and os.access(p, os.X_OK)]
+    return max(found, key=os.path.getmtime) if found else ""
+
+
+def launch_argv(settings: dict, home: str = "") -> list:
+    """The `launch` command from config, with ~ and {lmstudio_llama_server} filled in ([] when none is set)."""
+    out = []
+    for a in settings.get("launch") or []:
+        if a == LMSTUDIO_LLAMA_SERVER:
+            a = find_lmstudio_llama_server(home)
+            if not a:
+                raise LocalServerError("launch names {lmstudio_llama_server}, but no llama-server was found under "
+                                       "~/.lmstudio/extensions/backends (is LM Studio installed?)")
+        out.append(os.path.expanduser(a) if a.startswith("~") else a)
+    return out
+
+
+def server_up(base_url: str, api_key: str = "", timeout: float = 3.0) -> bool:
+    try:
+        list_models(base_url, api_key, timeout)
+        return True
+    except LocalServerError:
+        return False
+
+
+class ManagedServer:
+    """A model server this run started, in its own process group, so the run can stop it again."""
+
+    def __init__(self, argv: list, log_path: str):
+        self.argv = list(argv)
+        self.log_path = log_path
+        self.proc = None
+
+    def start(self) -> None:
+        os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+        log = open(self.log_path, "ab")
+        try:
+            self.proc = subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
+        finally:
+            log.close()
+
+    def wait_ready(self, base_url: str, api_key: str = "", wait_s: float = DEFAULT_LAUNCH_WAIT_S,
+                   poll_s: float = 5.0) -> None:
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if self.proc is not None and self.proc.poll() is not None:
+                raise LocalServerError(f"the server exited with code {self.proc.returncode} while loading "
+                                       f"(see {self.log_path})")
+            if server_up(base_url, api_key):
+                return
+            time.sleep(poll_s)
+        raise LocalServerError(f"the server did not answer within {int(wait_s)} s (see {self.log_path})")
+
+    def stop(self, grace_s: float = 30.0) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        try:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            self.proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait(timeout=10)
+        except ProcessLookupError:
+            pass
+
+
+def ensure_server(settings: dict, log_path: str, log=print, home: str = ""):
+    """Start the backend's server from its `launch` command when nothing answers at base_url.
+
+    Returns the ManagedServer this call started, or None when a server was already up or no launch command is set
+    (then the run talks to whatever answers, as before). Raises LocalServerError when the launch fails."""
+    key = api_key_for(settings)
+    if server_up(settings["base_url"], key):
+        return None
+    argv = launch_argv(settings, home)
+    if not argv:
+        return None
+    log(f"No server at {settings['base_url']}: starting it ({os.path.basename(argv[0])}); log in {log_path}")
+    srv = ManagedServer(argv, log_path)
+    srv.start()
+    try:
+        srv.wait_ready(settings["base_url"], key, settings.get("launch_wait_s") or DEFAULT_LAUNCH_WAIT_S)
+    except BaseException:
+        srv.stop()
+        raise
+    log(f"Server ready at {settings['base_url']}")
+    return srv

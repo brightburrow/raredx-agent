@@ -366,6 +366,10 @@ def main(argv=None) -> int:
     ap.add_argument("--claude-bin", default="")
     ap.add_argument("--agy-bin", default="")
     ap.add_argument("--config", default="")
+    ap.add_argument("--no-launch", action="store_true",
+                    help="Local backends: never start the model server, even when local_servers.<backend>.launch is set")
+    ap.add_argument("--keep-server", action="store_true", help="Leave a server this run started running at the end")
+    ap.add_argument("--allow-sleep", action="store_true", help="macOS: do not keep the Mac awake during the run")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -377,6 +381,35 @@ def main(argv=None) -> int:
         print(f"Backend {backend!r} cannot read claim tasks; use one of {', '.join(BACKENDS)}.", file=sys.stderr)
         return 2
     max_units = args.max_units or int(cfg.get("max_units_per_run") or 5)
+    server = None
+    if backend in local_llm.LOCAL_BACKENDS and not args.no_launch:
+        try:
+            server = local_llm.ensure_server(local_llm.server_settings(cfg, backend),
+                                             os.path.join(WORKSPACE, "state", f"{backend}-server.log"))
+        except local_llm.LocalServerError as e:
+            print(f"Could not start the {backend} server: {e}. No task was taken.", file=sys.stderr)
+            return 4
+    awake = None if args.allow_sleep else keep_awake()
+    try:
+        return run(args, cfg, backend, max_units)
+    finally:
+        if server is not None and not args.keep_server:
+            print("Stopping the model server this run started.")
+            server.stop()
+        if awake is not None and awake.poll() is None:
+            awake.terminate()
+
+
+def keep_awake():
+    """macOS: keep the Mac from sleeping while this process runs (caffeinate exits with it). None elsewhere."""
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    import subprocess
+    return subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run(args, cfg: dict, backend: str, max_units: int) -> int:
     reader, pnp_model = make_reader(args, cfg, backend)
     base_timeout = getattr(reader, "timeout_s", None) or claude_cli.parse_timeout_s(args.timeout)
     print(f"Claim runner: backend={backend} model={pnp_model} max_units={max_units}")
