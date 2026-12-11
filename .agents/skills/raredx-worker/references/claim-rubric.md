@@ -1,6 +1,6 @@
 # Claim rubric (rd hub version 2, OpenGoat og)
 
-Checked against the rd rules version 257afb045359 (approved by the owner on 10 Dec 2026).
+Checked against the rd rules version 63012d03d8da (approved by the owner on 11 Dec 2026).
 
 A claim task asks: does this one source state that SUBJECT is linked to OBJECT? You get the hub's question, the two
 ids (with names from the pinned tables when known), and the PASSAGE the task points at, with some context around it.
@@ -42,8 +42,10 @@ substance, with no stated action, is `associated_with` at most.
 
 - `stated`: the text says the claim. Then `relation` and `effect` are required, and spans.
 - `stated_differently`: the text reports a finding that links these two, but not as asked: another relation (it
-  says the drug activates where the ask says inhibits) or the other direction (the disease changes the gene). Give
-  spans; give `relation` and `effect` when the text makes them clear.
+  says the drug activates where the ask says inhibits), the other direction (the disease changes the gene), or one
+  of the two named more narrowly or broadly than asked (asked about motor neuron disease, the text names SMARD1, a
+  subtype; tremor against FXTAS; breast cancer against TNBC). Give spans; give `relation` and `effect` when the
+  text makes them clear.
 - `not_stated`: the text does not make the claim. No spans, no relation. Only `note` may follow.
 
 Which one:
@@ -91,7 +93,9 @@ Which one:
 
 ## Traps
 
-- The ids must be what the text names: not a broader or narrower thing, not another family member or isoform.
+- A different thing is `not_stated`: another family member or isoform, or a related molecule (asked about
+  retinol, the text names retinol-binding protein 4, a protein). A narrower or broader name for the same disease
+  is `stated_differently` (see above).
 - Background sentences that cite other work ("X has been shown to cause Y [12]") are still statements of the text;
   the effect is `unclear` when the text only reports or hypothesises it.
 - Quotes must be exact. Do not fix spelling, join lines, or drop reference marks inside a quote; quote a shorter
