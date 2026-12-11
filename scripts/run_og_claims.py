@@ -20,7 +20,9 @@ answers (not-listed, paused, cool-down, upgrade-tool, not-signed-in, tier, take-
 import argparse
 import json
 import os
+import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -366,7 +368,21 @@ def main(argv=None) -> int:
     ap.add_argument("--claude-bin", default="")
     ap.add_argument("--agy-bin", default="")
     ap.add_argument("--config", default="")
+    ap.add_argument("--no-launch", action="store_true",
+                    help="Local backends: never start the model server, even when local_servers.<backend>.launch is set")
+    ap.add_argument("--keep-server", action="store_true", help="Leave a server this run started running at the end")
+    ap.add_argument("--allow-sleep", action="store_true", help="macOS: do not keep the Mac awake during the run")
+    ap.add_argument("--detach", action="store_true",
+                    help="Start the run in the background, owned by launchd (macOS) or a new session, so closing the "
+                         "terminal or remote connection that started it does not stop it. Output goes to state/og-run-*.log")
+    ap.add_argument("--stop", action="store_true", help="Ask a running run to end after the task in hand, then exit")
     args = ap.parse_args(argv)
+
+    if args.stop:
+        os.makedirs(os.path.dirname(STOP_FILE), exist_ok=True)
+        open(STOP_FILE, "w").close()
+        print("Stop requested: the run ends after the task in hand.")
+        return 0
 
     cfg = load_config(args.config)
     if not cfg.get("owner_approved", False):
@@ -377,6 +393,90 @@ def main(argv=None) -> int:
         print(f"Backend {backend!r} cannot read claim tasks; use one of {', '.join(BACKENDS)}.", file=sys.stderr)
         return 2
     max_units = args.max_units or int(cfg.get("max_units_per_run") or 5)
+    if args.detach:
+        argv_in = list(sys.argv[1:] if argv is None else argv)
+        return detach([a for a in argv_in if a != "--detach"])
+    server = None
+    if backend in local_llm.LOCAL_BACKENDS and not args.no_launch:
+        try:
+            server = local_llm.ensure_server(local_llm.server_settings(cfg, backend),
+                                             os.path.join(WORKSPACE, "state", f"{backend}-server.log"))
+        except local_llm.LocalServerError as e:
+            print(f"Could not start the {backend} server: {e}. No task was taken.", file=sys.stderr)
+            return 4
+    awake = None if args.allow_sleep else keep_awake()
+    try:
+        return run(args, cfg, backend, max_units)
+    finally:
+        if server is not None and not args.keep_server:
+            print("Stopping the model server this run started.")
+            server.stop()
+        if awake is not None and awake.poll() is None:
+            awake.terminate()
+
+
+DETACH_LABEL = "com.raredx.og-claims"
+
+
+def detach_command(rest: list) -> list:
+    return [sys.executable, os.path.abspath(__file__)] + list(rest)
+
+
+def detach_plist(cmd: list, log_path: str, env: dict) -> dict:
+    """A one-shot launchd job: runs once at load, never restarted, gone at logout (it is not in LaunchAgents)."""
+    keep = {k: env[k] for k in ("PATH", "HOME", "USER", "LANG", "OG_HOME", "TMPDIR") if env.get(k)}
+    return {"Label": DETACH_LABEL, "ProgramArguments": cmd, "WorkingDirectory": WORKSPACE,
+            "RunAtLoad": True, "KeepAlive": False, "ProcessType": "Background",
+            "StandardOutPath": log_path, "StandardErrorPath": log_path, "EnvironmentVariables": keep}
+
+
+def _launchctl(*a) -> subprocess.CompletedProcess:
+    return subprocess.run(["launchctl", *a], capture_output=True, text=True)
+
+
+def detach(rest: list) -> int:
+    """Start this runner again in the background, outside the process tree of whatever started it."""
+    state = os.path.join(WORKSPACE, "state")
+    os.makedirs(state, exist_ok=True)
+    log_path = os.path.join(state, time.strftime("og-run-%Y%m%d-%H%M%S.log"))
+    cmd = detach_command(rest)
+    if sys.platform == "darwin" and shutil.which("launchctl"):
+        uid = os.getuid()
+        for domain in (f"gui/{uid}", f"user/{uid}"):
+            if "state = running" in _launchctl("print", f"{domain}/{DETACH_LABEL}").stdout:
+                print(f"A detached run is still going ({domain}/{DETACH_LABEL}). Stop it with --stop first.",
+                      file=sys.stderr)
+                return 2
+        plist_path = os.path.join(state, "og-run.plist")
+        with open(plist_path, "wb") as f:
+            plistlib.dump(detach_plist(cmd, log_path, dict(os.environ)), f)
+        errors = []
+        for domain in (f"gui/{uid}", f"user/{uid}"):
+            _launchctl("bootout", f"{domain}/{DETACH_LABEL}")  # an earlier, finished run's job
+            r = _launchctl("bootstrap", domain, plist_path)
+            if r.returncode == 0:
+                print(f"Detached run started by launchd as {domain}/{DETACH_LABEL}.\nLog: {log_path}\n"
+                      f"Stop after the task in hand: python3 scripts/run_og_claims.py --stop")
+                return 0
+            errors.append(f"{domain}: {(r.stderr or r.stdout).strip()}")
+        print("launchd refused the run: " + "; ".join(errors), file=sys.stderr)
+        return 4
+    with open(log_path, "ab") as logf:
+        proc = subprocess.Popen(cmd, cwd=WORKSPACE, stdin=subprocess.DEVNULL, stdout=logf,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    print(f"Detached run started as pid {proc.pid} in its own session.\nLog: {log_path}")
+    return 0
+
+
+def keep_awake():
+    """macOS: keep the Mac from sleeping while this process runs (caffeinate exits with it). None elsewhere."""
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    return subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run(args, cfg: dict, backend: str, max_units: int) -> int:
     reader, pnp_model = make_reader(args, cfg, backend)
     base_timeout = getattr(reader, "timeout_s", None) or claude_cli.parse_timeout_s(args.timeout)
     print(f"Claim runner: backend={backend} model={pnp_model} max_units={max_units}")

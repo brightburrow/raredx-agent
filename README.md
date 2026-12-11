@@ -91,6 +91,17 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 - Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL, e.g. `qwen4-35b-a3b`), `effort` (sent as `reasoning_effort`), `max_tokens`.
 - **Qwen4 35B-A3B:** use `"effort": "xhigh"`. With the current rubric it scored 10/10 on the practice tasks at about 15 s a task (36 s at most), well inside the 10-minute lease. Before the rubric fix it over-claimed `causes` from a hypothesis once.
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
+- **Let the runner start the server (unattended runs):** set `local_servers.<backend>.launch` to the command that serves the model. When nothing answers at `base_url`, the runner starts it, waits until it answers (`launch_wait_s`, default 900 s for a slow drive), runs, and stops it at the end (`--keep-server` leaves it up; `--no-launch` never starts one). `{lmstudio_llama_server}` stands for the newest llama.cpp server bundled with LM Studio, so the LM Studio app need not be open. The server's output goes to `state/<backend>-server.log`. On macOS the runner also keeps the Mac awake while it runs (`--allow-sleep` to turn that off).
+- **Long runs: start them detached.** `python3 scripts/run_og_claims.py --backend lmstudio --max-units 500 --detach` hands the run to launchd (macOS) or a new session elsewhere, so closing the terminal or remote connection that started it does not stop it. It runs once and is never restarted; output goes to `state/og-run-<time>.log`. `python3 scripts/run_og_claims.py --stop` ends it after the task in hand.
+
+  ```json
+  "lmstudio": {"base_url": "http://127.0.0.1:1235/v1", "model": "qwen/qwen4-35b-a3b", "pnp_model": "qwen4-35b-a3b",
+               "effort": "xhigh", "max_tokens": 32768,
+               "launch": ["{lmstudio_llama_server}", "-m", "/path/to/Qwen4-35B-A3B-Q4_K_M.gguf", "--alias", "qwen/qwen4-35b-a3b",
+                          "--host", "127.0.0.1", "--port", "1235", "-ngl", "99", "-fa", "on", "-c", "65536"]},
+  "mtplx": {"base_url": "http://127.0.0.1:8000/v1", "pnp_model": "qwen4-35b-a3b-mtplx", "effort": "xhigh",
+            "launch": ["mtplx", "serve", "--model", "Youssofal/Qwen4-35B-A3B-MTPLX-Optimized-Speed-FP16", "--port", "8000"]}
+  ```
 - For any other local model, run `python3 scripts/og_kit.py run --backend lmstudio` first and compare with a Claude run. The kit reads `local_servers` from this checkout's `state/config.json`; from another worktree, pass `--config path/to/config.json`.
 
 ## Dashboard
