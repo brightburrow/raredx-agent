@@ -1,6 +1,7 @@
 # Claim rubric (rd hub version 2, OpenGoat og)
 
-Checked against the rd rules version 63012d03d8da (approved by the owner on 11 Dec 2026).
+Checked against the rd rules version eacfce0dc588 and the claim answer schema served with it (pending the owner's
+approval, 11 Dec 2026).
 
 A claim task asks: does this one source state that SUBJECT is linked to OBJECT? You get the hub's question, the two
 ids (with names from the pinned tables when known), and the PASSAGE the task points at, with some context around it.
@@ -51,6 +52,10 @@ substance, with no stated action, is `associated_with` at most.
 Which one:
 - A hypothesis, a speculation ("might", "may contribute", "we propose"), a question or a plan to test: `not_stated`.
   It is not `stated_differently`: nothing was found.
+- A reported finding the authors hedge ("our results suggest X is potentially associated with Y"): `stated`, with
+  `associated_with` (or the reported relation) and effect `unclear`. Only a guess with no finding is `not_stated`.
+- A review's list of topics ("this review covers A, B and C in D") states no link between them: `not_stated`,
+  unless another sentence states one.
 - The gene's product counts as the gene: raised or lowered protein, mRNA or activity of the gene in people with the
   disease is a finding about the gene, so `stated` with `associated_with` (not `stated_differently`).
 - A weaker link than the ask (association where the ask implies cause) is `stated` with the weaker relation.
@@ -96,6 +101,9 @@ Which one:
 - A different thing is `not_stated`: another family member or isoform, or a related molecule (asked about
   retinol, the text names retinol-binding protein 4, a protein). A narrower or broader name for the same disease
   is `stated_differently` (see above).
+- A process named after an ion or substance ("calcium signaling", "calcium metabolism") does not name that
+  substance as the drug asked about: `not_stated`. A pathway named after a gene, with no stated action of the gene
+  itself, is `stated_differently` or `not_stated`, never `stated`.
 - Background sentences that cite other work ("X has been shown to cause Y [12]") are still statements of the text;
   the effect is `unclear` when the text only reports or hypothesises it.
 - Quotes must be exact. Do not fix spelling, join lines, or drop reference marks inside a quote; quote a shorter
