@@ -222,7 +222,7 @@ def claim_context(take: dict, source: bytes, context_bytes: int = DEFAULT_CONTEX
     cs = _word_floor(source, ws - context_bytes, 0) if ws > 0 else 0
     ce = _word_ceil(source, we + context_bytes, len(source)) if we < len(source) else len(source)
     dec = lambda a, b: source[a:b].decode("utf-8", "replace")
-    known = {"key", "source_sha256", "subject", "object", "span"}
+    known = {"key", "claim", "source_sha256", "subject", "object", "span"}  # recheck names the claim by hash
     notes = {k: v for k, v in pl.items() if k not in known and isinstance(v, str) and v.strip()}
     return {
         "task": view["task"], "kind": view["kind"], "price": view["price"], "ask": view["ask"],
@@ -239,8 +239,11 @@ def prompt_view(ctx: dict) -> str:
     """The task as the reader sees it. Everything from the hub is framed as data."""
     def ids(label, cid, names):
         return f"{label}: {cid}" + (f"  (names in the pinned tables: {'; '.join(names)})" if names else "")
-    lines = [
-        f"CLAIM TASK {ctx['task']}",
+    kind = str(ctx.get("kind") or "claim")
+    lines = [f"{kind.upper()} TASK {ctx['task']}"]
+    if kind == "recheck":
+        lines.append("(A second reading of a claim already on the map: read the passage fresh, as for any claim.)")
+    lines += [
         ids("SUBJECT", ctx["subject"], ctx["subject_names"]),
         ids("OBJECT", ctx["object"], ctx["object_names"]),
         "",

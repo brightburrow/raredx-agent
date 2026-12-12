@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """A stand-in for og, for offline runs of the claim runner (scripts/og_kit.py). It never touches the network.
 
-It answers the verbs the runner uses (version, status, next, wait, check, submit, drop) the way og 2.3.16 does with
+It answers the verbs the runner uses (version, status, next, wait, show, check, submit, drop) the way og 2.3.16 does with
 --json: one JSON object on stdout, og's exit codes (1 check failed, 2 refused, 3 lease gone, 4 nothing to do).
 Tasks come from the kit folder in $FAKE_OG_KIT:
   tasks/<task>.json     a take answer (task, lease, pack, closure_dir, file), served once each, in name order
   closure/<sha256>      the pinned sources
+  claims/<id>.json      og show answers for the claims counter tasks ask about
 It writes taken.json, checked/<task>.sha256, submitted/<task>.json and dropped.jsonl there.
 
-`check` does what og's built-in check does for rd: the answer must fit the claim schema (scripts/og_claim.py's copy,
-so it cannot catch a change on the hub) and every span must be the pinned source's bytes at its offsets.
+`check` does what og's built-in check does for rd: the answer must fit its kind's schema (the copies in og_claim.py,
+og_paper.py and og_counter.py, so it cannot catch a change on the hub) and every span must be the pinned source's bytes
+at its offsets.
 """
 
 import hashlib
@@ -20,6 +22,11 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import og_claim  # noqa: E402
+import og_counter  # noqa: E402
+import og_paper  # noqa: E402
+
+SCHEMAS = {"claim": og_claim.CLAIM_SCHEMA, "recheck": og_claim.CLAIM_SCHEMA, "paper": og_paper.PAPER_SCHEMA,
+           "counter": og_counter.COUNTER_SCHEMA}
 
 VERSION = "2.3.16-fake"
 
@@ -76,6 +83,11 @@ def main(argv):
                 _save(taken_path, taken)
                 out(dict(take, ok=True, verb=verb, cause="rd"))
         refuse(verb, "nothing-to-do", 4, "the board has no task for this account")
+    if verb == "show":
+        shown = _load(os.path.join(kit, "claims", (args[1] if len(args) > 1 else "") + ".json"), None)
+        if shown is None:
+            refuse("show", "unknown-task", 2, "no such task or finding")
+        out(shown)
     if verb in ("check", "submit", "drop"):
         task = args[1] if len(args) > 1 else ""
         if task not in taken or taken[task].get("done"):
@@ -110,10 +122,11 @@ def main(argv):
             refuse("check", "check-failed", 1, "the file is not one JSON object")
         if isinstance(answer, dict) and sorted(answer) == ["answer", "salt", "task"]:
             answer = answer["answer"]
-        bad = og_claim.schema_fails(og_claim.CLAIM_SCHEMA, answer, "answer") if isinstance(answer, dict) else "not an object"
-        if bad:
-            refuse("check", "check-failed", 1, "the answer does not fit the claim answer schema: " + bad)
         take = _load(os.path.join(kit, "tasks", task + ".json"), {})
+        kind = (take.get("pack") or {}).get("kind") or "claim"
+        bad = og_claim.schema_fails(SCHEMAS[kind], answer, "answer") if isinstance(answer, dict) else "not an object"
+        if bad:
+            refuse("check", "check-failed", 1, f"the answer does not fit the {kind} answer schema: " + bad)
         pin = ((take.get("pack") or {}).get("ask") or {}).get("payload", {}).get("source_sha256", "")
         try:
             with open(os.path.join(kit, "closure", pin.split(":", 1)[-1]), "rb") as f:
@@ -121,6 +134,8 @@ def main(argv):
         except OSError:
             refuse("check", "check-failed", 1, "the pinned source could not be read")
         spans = list(answer.get("spans") or [])
+        for p in answer.get("pairs") or []:
+            spans += list(p.get("spans") or [])
         if isinstance(answer.get("direction"), dict) and isinstance(answer["direction"].get("span"), dict):
             spans.append(answer["direction"]["span"])
         for s in spans:

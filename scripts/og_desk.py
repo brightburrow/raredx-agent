@@ -227,12 +227,21 @@ def board(model: str = "") -> dict:
     return run_og(["board"], model=model, timeout=120)
 
 
-def takeable(board_answer: dict, kind: str = DEFAULT_KIND, limit: int = 10) -> list:
-    """Ids of tasks this account can take now, fewest live holders first. The door has the last word (race-cap)."""
+def show(task: str, model: str = "") -> dict:
+    """og show <task>: one task's public view (its ask and payload) and its thread. Read-only."""
+    if not TASK_ID_RE.match(str(task or "")):
+        raise Refused("bad-task", "a task id is 8 to 64 lower-case hex characters", "copy the id from og board", 2, {})
+    return run_og(["show", task], model=model, timeout=120)
+
+
+def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10) -> list:
+    """Ids of tasks this account can take now, fewest live holders first. The door has the last word (race-cap).
+    kind is one kind, a tuple of kinds, or empty for any kind."""
+    kinds = tuple(kind) if isinstance(kind, (list, tuple)) else ((kind,) if kind else ())
     rows = board_answer.get("tasks") if isinstance(board_answer.get("tasks"), list) else []
     ok = []
     for r in rows:
-        if not isinstance(r, dict) or r.get("you") != "takeable" or (kind and r.get("kind") != kind):
+        if not isinstance(r, dict) or r.get("you") != "takeable" or (kinds and r.get("kind") not in kinds):
             continue
         live = r.get("live") if isinstance(r.get("live"), dict) else {}
         if live.get("full") is True or not TASK_ID_RE.match(str(r.get("id") or "")):
@@ -242,9 +251,11 @@ def takeable(board_answer: dict, kind: str = DEFAULT_KIND, limit: int = 10) -> l
     return [i for _, _, i in sorted(ok)[:limit]]
 
 
-def wait(timeout_s: int = 1800, model: str = "") -> dict:
-    """Block, with no model involved, until a task is takeable (then the same answer as next_task)."""
-    return run_og(["wait", "--timeout", str(int(timeout_s))], model=model, timeout=timeout_s + 60)
+def wait(timeout_s: int = 1800, model: str = "", kind: str = "") -> dict:
+    """Block, with no model involved, until a task is takeable (then the same answer as next_task). With kind, only a task
+    of that kind wakes it and is taken (og wait --kind): without it og takes any kind, which this client then gives back."""
+    args = ["wait"] + (["--kind", kind] if kind else []) + ["--timeout", str(int(timeout_s))]
+    return run_og(args, model=model, timeout=timeout_s + 60)
 
 
 def check(task: str, answer_file: str, model: str = "") -> dict:

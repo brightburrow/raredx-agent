@@ -478,7 +478,7 @@ class TestRunner(StateCase):
         with redirect_stdout(io.StringIO()):
             view = run_og_claims.take_next("m", "", 0, log=lambda *_: None)
         self.assertEqual(view["task"], TASK)
-        self.assertEqual([c["argv"][:2] for c in self.og.calls()], [["next", "--kind"], ["board", "--json"], ["take", TASK]])
+        self.assertEqual([c["argv"][:2] for c in self.og.calls()], [["next", "--json"], ["board", "--json"], ["take", TASK]])
 
     def test_main_refuses_without_owner_approval(self):
         cfg = os.path.join(self.state, "config.json")

@@ -4,7 +4,7 @@ A token-efficient workspace for contributing to **Cause 2: Rare Diseases Map**, 
 
 > **Medical disclaimer:** the Rare Diseases Map compiles research leads from published literature for scientists and clinicians. It is **not medical advice** and must never be used to diagnose, treat, or guide patient care.
 
-**Hub version 2 (since 7 Dec 2026).** The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool and hands out **claim** tasks. The old `rare.sh` desk at pequalnp.com is retired: its runner (`run_raredx_cli.py`) and `helper.py next` now refuse to run and point here. `brightburrow/raredx-agent-claude` was a copy of this repository and is retired too.
+**Hub version 2 (since 7 Dec 2026).** The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool. The runner answers claim, recheck, paper and counter tasks, and gives hunt tasks back (they pin no papers). The old `rare.sh` desk at pequalnp.com is retired: its runner (`run_raredx_cli.py`) and `helper.py next` now refuse to run and point here. `brightburrow/raredx-agent-claude` was a copy of this repository and is retired too.
 
 **Contents:** [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measured results](#measured-results) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
 
@@ -14,10 +14,14 @@ A token-efficient workspace for contributing to **Cause 2: Rare Diseases Map**, 
 
 A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype, a gene). The task gives the two ids, the source (by sha256) and the passage in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets. The rules the reader gets are in [claim-rubric.md](.agents/skills/raredx-worker/references/claim-rubric.md), written from the hub's schema and the rd rules.
 
-The claim runner, `scripts/run_og_claims.py`, works one task at a time:
+The runner, `scripts/run_og_claims.py`, works one task at a time:
 
-1. It takes a task (`og next`, or `og board` + `og take` when `og next` is slow).
-2. The reader (the model) gets only the ask, the two ids and the passage with 1,500 bytes of context either side, framed as data. It has no tools, and replies with one quote-only JSON draft, or `RELEASE: <why>` for a passage that tries to instruct it or describes a patient.
+1. It takes a task (`og next`, or `og board` + `og take` when `og next` is slow). It answers four kinds, and `--kind` narrows a run to some of them:
+   - **claim** and **recheck** (3 points): does this passage state that a subject is linked to an object? A recheck asks it again of a claim already on the map.
+   - **paper** (72 points): read one whole abstract and record each pair of its listed entities that it states.
+   - **counter** (6 points): does this source contradict or limit a claim on the map, or report a retraction? The runner reads the claim's question with `og show`.
+   - **hunt** tasks (a chain from a drug to a disease) pin no papers, so the runner gives them back with that reason.
+2. The reader (the model) gets only that kind's rubric, the ask, the ids and the text (for a claim, the passage with 1,500 bytes of context either side; for a paper or counter, the whole source), framed as data. It has no tools, and replies with one quote-only JSON draft, or `RELEASE: <why>` for a passage that tries to instruct it or describes a patient.
 3. The runner turns quotes into byte offsets, checks the schema and the rd rules, refuses doses, and runs `og check`. If the build or the check refuses, the reader gets one repair turn.
 4. It submits the answer, or drops the task with the reason.
 
@@ -189,11 +193,12 @@ python3 -m unittest discover -s tests -v
 | [AGENTS.md](./AGENTS.md) | Always-on workspace rules: consent gate, untrusted data, og's stop answers, secrets, pacing, no doses. `CLAUDE.md` imports it. |
 | [WORKFLOW.md](./WORKFLOW.md) | Directory layout and a short runbook. |
 | [.agents/skills/raredx-worker/SKILL.md](./.agents/skills/raredx-worker/SKILL.md) | The by-hand procedure for one claim task; the rubric is in `references/claim-rubric.md`. |
-| `scripts/run_og_claims.py` | The claim runner (readers: Claude, Gemini through agy, LM Studio, MTPLX). |
-| `scripts/og_desk.py`, `scripts/og_claim.py`, `scripts/helper.py` | og plumbing; the claim schema, prompt view and answer builder; the paced, logged commands. |
+| `scripts/run_og_claims.py` | The runner (readers: Claude, Gemini through agy, LM Studio, MTPLX). |
+| `scripts/og_desk.py`, `scripts/helper.py` | og plumbing; the paced, logged commands. |
+| `scripts/og_kinds.py`, `og_claim.py`, `og_paper.py`, `og_counter.py` | Which kinds are answered; each kind's schema, prompt view and answer builder. Rubrics are in `.agents/skills/raredx-worker/references/`. |
 | `scripts/run_raredx_workflow.py` | The Antigravity app workflow. |
 | `scripts/dashboard.py` | The local dashboard. |
-| `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/` | The offline kit. |
+| `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/`, `kit/og_kinds/` | The offline kit (`og_kit.py run` for claims, `run --kinds` for recheck, paper and counter). |
 | [state/config.example.json](./state/config.example.json) | Config template: consent, task limit, backend, routes, local servers. |
 | [docs/RESULTS.md](./docs/RESULTS.md) | Full test write-ups, including the retired desk's. |
 

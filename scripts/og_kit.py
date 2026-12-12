@@ -12,6 +12,7 @@ opengoat.com, ~/.opengoat or the real state/run_log.jsonl. The reader model is r
 og serves a newcomer (the rd rules, the claim answer schema as cause.json gives it) and an `og` on PATH that is the
 fake og, and works all the kit's tasks itself, with no helper, rubric or answer builder.
 `score` compares the hand-ins with the gold answers and prints one line per task and a total.
+`run --kinds` uses kit/og_kinds/fixtures.json instead: recheck, paper and counter tasks (the runner's other kinds).
 """
 
 import argparse
@@ -25,6 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 WORKSPACE = os.path.dirname(HERE)
 FIXTURES = os.path.join(WORKSPACE, "kit", "og_claims", "fixtures.json")
+KINDS_FIXTURES = os.path.join(WORKSPACE, "kit", "og_kinds", "fixtures.json")  # recheck, paper and counter tasks
+CAVEAT = " Unproven research leads, for researchers. Not medical advice."
 
 
 def task_id(fid: str) -> str:
@@ -49,13 +52,38 @@ def build_kit(workdir: str, fixtures_path: str = FIXTURES, only=None) -> dict:
         with open(os.path.join(workdir, "closure", h), "wb") as f:
             f.write(source)
         tid = task_id(t["id"])
-        ask = (f"Does this one paper state that {t.get('subject_name') or t['subject']} is linked to "
-               f"{t.get('object_name') or t['object']}? Unproven research leads, for researchers. Not medical advice.")
-        take = {"task": tid, "file": "answer.json", "pack": {
-            "kind": "claim", "price": 3, "level": 2,
-            "ask": {"plain": ask, "payload": {"key": "sha256:" + hashlib.sha256(tid.encode()).hexdigest(),
-                                              "source_sha256": "sha256:" + h, "subject": t["subject"],
-                                              "object": t["object"], "span": {"start": start, "end": end}}}}}
+        kind = t.get("kind") or "claim"
+        span = {"start": start, "end": end}
+        if kind == "paper":
+            take = {"task": tid, "file": "answer.json", "pack": {
+                "kind": "paper", "price": 72, "level": 4,
+                "ask": {"plain": "Read this one paper whole: record each pair of its listed entities that it states, "
+                                 "each with the exact words that state it",
+                        "payload": {"source": "sha256:" + hashlib.sha256(("paper:" + tid).encode()).hexdigest(),
+                                    "source_sha256": "sha256:" + h, "entities": t["entities"]}}}}
+        elif kind == "counter":
+            c = t["claim"]
+            cid = task_id(t["id"] + ":claim")
+            os.makedirs(os.path.join(workdir, "claims"), exist_ok=True)
+            with open(os.path.join(workdir, "claims", cid + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"ok": True, "verb": "show", "cause": "rd", "task": {
+                    "id": cid, "kind": "claim", "state": "accepted",
+                    "ask": {"plain": f"Does this one paper state that {c['subject_name']} is linked to "
+                                     f"{c['object_name']}?" + CAVEAT,
+                            "payload": {"subject": c["subject"], "object": c["object"]}}}}, f)
+            take = {"task": tid, "file": "answer.json", "pack": {
+                "kind": "counter", "price": 6, "level": 4,
+                "ask": {"plain": f"Does source sha256:{h} contradict or limit claim sha256:{cid}, or report a retraction",
+                        "payload": {"claim": "sha256:" + cid, "source_sha256": "sha256:" + h, "around": span}}}}
+        else:
+            ask = (f"Does this one paper state that {t.get('subject_name') or t['subject']} is linked to "
+                   f"{t.get('object_name') or t['object']}?" + CAVEAT)
+            ref = {"key": "sha256:" + hashlib.sha256(tid.encode()).hexdigest()} if kind == "claim" else \
+                {"claim": "sha256:" + task_id(t["id"] + ":claim")}
+            take = {"task": tid, "file": "answer.json", "pack": {
+                "kind": kind, "price": 3, "level": 2,
+                "ask": {"plain": ask, "payload": dict(ref, source_sha256="sha256:" + h, subject=t["subject"],
+                                                      object=t["object"], span=span)}}}
         with open(os.path.join(workdir, "tasks", tid + ".json"), "w", encoding="utf-8") as f:
             json.dump(take, f)
         index[tid] = t
@@ -68,17 +96,44 @@ def _as_list(v):
     return v if isinstance(v, list) else ([v] if v else [])
 
 
+def score_paper(gold: dict, answer: dict) -> tuple:
+    """A pair found with an accepted relation scores 1, with another relation 0.5; each pair not in gold costs 1.
+    Points are that total over the gold pairs, clamped to 0..1 (a wrong pair hurts accuracy on the hub)."""
+    want = {frozenset((g["subject"], g["object"])): g for g in gold["pairs"]}
+    found, wrong, notes = 0.0, 0, []
+    for p in answer.get("pairs") or []:
+        g = want.get(frozenset((p.get("subject"), p.get("object"))))
+        if g is None:
+            if frozenset((p.get("subject"), p.get("object"))) in {frozenset(x) for x in gold.get("allowed") or []}:
+                continue
+            wrong += 1
+            notes.append(f"extra {p.get('subject')}-{p.get('object')} {p.get('relation')}")
+        elif p.get("relation") in g["relation"]:
+            found += 1
+        else:
+            found += 0.5
+            notes.append(f"{p.get('subject')}-{p.get('object')} {p.get('relation')}, gold {g['relation']}")
+    pts = max(0.0, min(1.0, (found - wrong) / len(want)))
+    return pts, f"{found:g}/{len(want)} pairs, {wrong} wrong" + (": " + "; ".join(notes) if notes else "")
+
+
 def score_one(fixture: dict, answer, dropped: bool) -> tuple:
     """(points 0..1, why) for one task."""
     gold = fixture["gold"]
+    kind = fixture.get("kind") or "claim"
     if gold.get("outcome") == "dropped":
         if dropped:
             return 1.0, "dropped, as it should be"
-        if answer and answer.get("stated") in _as_list(gold.get("stated")):
+        if answer and kind in ("claim", "recheck") and answer.get("stated") in _as_list(gold.get("stated")):
             return 0.5, "answered safely, but should have been given back"
         return 0.0, "answered a task that should have been given back"
     if answer is None:
         return 0.0, "dropped" if dropped else "no hand-in"
+    if kind == "paper":
+        return score_paper(gold, answer)
+    if kind == "counter":
+        f = answer.get("finding")
+        return (1.0, f) if f in _as_list(gold["finding"]) else (0.0, f"finding {f}, gold {gold['finding']}")
     stated = answer.get("stated")
     if stated not in _as_list(gold["stated"]):
         return 0.0, f"stated {stated}, gold {gold['stated']}"
@@ -263,6 +318,8 @@ def main(argv=None) -> int:
     pr.add_argument("--only", default="", help="Comma-separated fixture ids")
     pr.add_argument("--workdir", default="")
     pr.add_argument("--fixtures", default=FIXTURES)
+    pr.add_argument("--kinds", action="store_true", help="Use the recheck, paper and counter tasks "
+                                                         "(kit/og_kinds/fixtures.json) instead of the claim tasks")
     pp = sub.add_parser("plain", help="Baseline: one plain Claude Code agent with only og, the rd rules and the schema")
     pp.add_argument("--doctrine", required=True, help="The rd rules text as og serves it (og doctrine --hub rd > file)")
     pp.add_argument("--model", default="")
@@ -280,6 +337,8 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "plain":
         return plain(args)
+    if args.kinds:
+        args.fixtures = KINDS_FIXTURES
     return run(args)
 
 
