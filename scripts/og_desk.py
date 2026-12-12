@@ -242,9 +242,11 @@ def takeable(board_answer: dict, kind: str = DEFAULT_KIND, limit: int = 10) -> l
     return [i for _, _, i in sorted(ok)[:limit]]
 
 
-def wait(timeout_s: int = 1800, model: str = "") -> dict:
-    """Block, with no model involved, until a task is takeable (then the same answer as next_task)."""
-    return run_og(["wait", "--timeout", str(int(timeout_s))], model=model, timeout=timeout_s + 60)
+def wait(timeout_s: int = 1800, model: str = "", kind: str = "") -> dict:
+    """Block, with no model involved, until a task is takeable (then the same answer as next_task). With kind, only a task
+    of that kind wakes it and is taken (og wait --kind): without it og takes any kind, which this client then gives back."""
+    args = ["wait"] + (["--kind", kind] if kind else []) + ["--timeout", str(int(timeout_s))]
+    return run_og(args, model=model, timeout=timeout_s + 60)
 
 
 def check(task: str, answer_file: str, model: str = "") -> dict:

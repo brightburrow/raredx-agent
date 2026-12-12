@@ -1622,7 +1622,7 @@ def og_answer_file(task: str, given: str = "") -> str:
     return str(og_load_take(task).get("file") or "")
 
 
-def _og_wait_for_task(og, wait_s: int, model: str) -> dict:
+def _og_wait_for_task(og, wait_s: int, model: str, kind: str = "") -> dict:
     """og wait until a task is taken, for up to wait_s in all. og wait also wakes, with no task, when a verdict lands on one
     of our hand-ins or when the hub's rules change: wait again after a verdict; stop the run when the rules changed."""
     deadline = time.time() + wait_s
@@ -1630,7 +1630,7 @@ def _og_wait_for_task(og, wait_s: int, model: str) -> dict:
         left = int(deadline - time.time())
         if left < 30:
             raise og.NothingToDo("nothing-to-do", f"no task within {wait_s} s", "", 4, {})
-        take = og.wait(left, model)
+        take = og.wait(left, model, kind)
         if take.get("task"):
             return take
         woke = str(take.get("woke") or "")
@@ -1646,7 +1646,7 @@ def og_take_task(kind: str, model: str, level: str = "", wait_s: int = 0, task: 
     if task:
         take = og.take(task, model)
     elif wait_s:
-        take = _og_wait_for_task(og, wait_s, model)
+        take = _og_wait_for_task(og, wait_s, model, kind)
     else:
         take = og.next_task(kind, model, level)
     view = og.task_view(take)

@@ -45,6 +45,7 @@ DEFAULT_AGY_CLAIM_ROUTE = {"model": "gemini-4-neon", "effort": "medium", "pnp_mo
 RETRY_WAITS_S = (30, 60, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
+MAX_GIVEN_BACK = 3  # tasks of another kind given back in a row: og is not finding claims, so stop taking
 LEASE_MARGIN_S = 45  # time kept for building, og check and og submit after the reader's turn
 
 READER_NOTE = """You are the reader for one claim task. You have no tools: answer from the text in this message.
@@ -499,6 +500,7 @@ def run(args, cfg: dict, backend: str, max_units: int) -> int:
             r = work_one(task, reader, pnp_model, args.context_bytes)
             counts[r] = counts.get(r, 0) + 1
             done += 1
+        given_back = 0
         while done < max_units:
             if stop_requested():
                 print("Stop requested: ending the run.")
@@ -507,7 +509,13 @@ def run(args, cfg: dict, backend: str, max_units: int) -> int:
             if view is None:
                 break
             if view.get("unexpected_kind"):
+                given_back += 1
+                if given_back >= MAX_GIVEN_BACK:
+                    print(f"og handed out {given_back} tasks of other kinds in a row, all given back: ending the run.",
+                          file=sys.stderr)
+                    break
                 continue
+            given_back = 0
             print(f"[{done + 1}/{max_units}] Claim {view['task']} (price {view['price']})")
             reader.usage = {}
             reader.timeout_s = base_timeout
