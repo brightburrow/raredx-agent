@@ -80,3 +80,62 @@ class TestGiveBackGuard(unittest.TestCase):
             self.assertEqual(roc.run(args, {}, "lmstudio", 500), 0)
         self.assertEqual(tn.call_count, roc.MAX_GIVEN_BACK)
         wo.assert_not_called()
+
+
+class TestSkipGivenBack(unittest.TestCase):
+    """og next re-offered one given-back paper 22 times in a row (12 Dec): read it once, then leave it alone."""
+
+    def _run(self, views, work_result="dropped", skip=()):
+        import types
+        import run_og_claims as roc
+        reader = types.SimpleNamespace(timeout_s=60, usage={})
+        args = types.SimpleNamespace(timeout="15m", level="", wait_s=0, context_bytes=1500)
+        with mock.patch.object(roc, "make_reader", return_value=(reader, "m")), \
+             mock.patch.object(roc, "stop_requested", return_value=False), \
+             mock.patch.object(roc, "held_tasks", return_value=[]), \
+             mock.patch.object(roc, "recently_given_back", return_value=set(skip)), \
+             mock.patch.object(roc, "take_next", side_effect=views) as tn, \
+             mock.patch.object(roc, "drop") as dr, \
+             mock.patch.object(roc, "work_one", return_value=work_result) as wo, \
+             mock.patch("builtins.print"):
+            roc.run(args, {}, "lmstudio", 500)
+        return tn, dr, wo
+
+    def test_a_task_given_back_is_not_read_again(self):
+        views = [{"task": "p1", "kind": "paper", "price": 72}] * 3 + [None]
+        tn, dr, wo = self._run(views)
+        self.assertEqual(wo.call_count, 1)  # read once; the two repeats go straight back, unread
+        self.assertEqual(dr.call_count, 2)
+        self.assertFalse(tn.call_args_list[0].kwargs["prefer_board"])
+        self.assertTrue(tn.call_args_list[2].kwargs["prefer_board"])
+        self.assertIn("p1", tn.call_args_list[2].kwargs["exclude"])
+
+    def test_repeats_end_the_run(self):
+        import run_og_claims as roc
+        views = [{"task": "old", "kind": "paper", "price": 72}] * 20
+        tn, dr, wo = self._run(views, skip={"old"})
+        wo.assert_not_called()
+        self.assertEqual(dr.call_count, roc.MAX_REPEATS)
+
+    def test_recently_given_back_reads_the_run_log(self):
+        import datetime
+        import json
+        import tempfile
+        import run_og_claims as roc
+        now = datetime.datetime.now(datetime.timezone.utc)
+        iso = lambda d: (now - d).isoformat().replace("+00:00", "Z")
+        rows = [{"at": iso(datetime.timedelta(hours=1)), "unit": "a", "action": "released", "reason": "reader found nothing"},
+                {"at": iso(datetime.timedelta(hours=30)), "unit": "b", "action": "released", "reason": "x"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "c", "action": "released", "reason": "unexpected kind"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "d", "action": "submitted", "reason": "x"}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        self.assertEqual(roc.recently_given_back(24, f.name), {"a"})
+        os.unlink(f.name)
+
+    def test_board_leaves_out_excluded_tasks(self):
+        import run_og_claims as roc
+        board = {"tasks": [{"id": c * 64, "kind": "paper", "you": "takeable"} for c in "abc"]}
+        with mock.patch.object(roc.og_desk, "board", return_value=board), \
+             mock.patch.object(roc.helper, "og_take_task", side_effect=lambda k, m, task: {"task": task}) as take:
+            self.assertEqual(roc.take_from_board("m", kinds=("paper",), exclude={"a" * 64})["task"], "b" * 64)

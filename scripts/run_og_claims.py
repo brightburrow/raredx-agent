@@ -51,6 +51,8 @@ RETRY_WAITS_S = (30, 60, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
 MAX_GIVEN_BACK = 3  # tasks of another kind given back in a row: og is not finding kinds we answer, so stop taking
+MAX_REPEATS = 5  # tasks we already gave back, handed out again in a row: the board has nothing new for us
+SKIP_HOURS = 24  # a task this workspace gave back is not read again for this long (og next re-offers it)
 LEASE_MARGIN_S = 45  # time kept for building, og check and og submit after the reader's turn
 
 READER_NOTE = """You are the reader for one task. You have no tools: answer from the text in this message.
@@ -323,10 +325,35 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
 BOARD_TAKES = 4
 
 
-def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED):
-    """Take one takeable task of these kinds from og board (fewest holders first), trying at most BOARD_TAKES ids."""
+def recently_given_back(hours: float = SKIP_HOURS, path: str = "") -> set:
+    """Tasks this workspace gave back (run log action released) in the last `hours`, except kinds it did not answer
+    then. og next ranks a task by need, so it hands the same given-back task out again and again (one paper 22 times
+    in a row on 12 Dec): the runner gives such a task straight back, with no model read, and turns to the board."""
+    import datetime
+    path = path or helper.RUN_LOG
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+    out = set()
+    if not os.path.isfile(path):
+        return out
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("action") == "released" and str(r.get("at") or "") >= since \
+                    and "unexpected kind" not in str(r.get("reason") or ""):
+                out.add(str(r.get("unit") or ""))
+    out.discard("")
+    return out
+
+
+def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude=()):
+    """Take one takeable task of these kinds from og board (fewest holders first), trying at most BOARD_TAKES ids,
+    never one in exclude."""
     try:
-        ids = og_desk.takeable(og_desk.board(pnp_model), tuple(kinds), BOARD_TAKES)
+        ids = [i for i in og_desk.takeable(og_desk.board(pnp_model), tuple(kinds), BOARD_TAKES + len(exclude))
+               if i not in exclude][:BOARD_TAKES]
     except (og_desk.DoorClosed, og_desk.RetryLater, og_desk.Refused) as e:
         log(f"Board: {e.code} ({e.fact[:120]})")
         return None
@@ -341,11 +368,16 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED):
     return None
 
 
-def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds.SUPPORTED):
+def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds.SUPPORTED, exclude=(),
+              prefer_board: bool = False):
     """A task view, or None when the run should end (nothing to do, or the door stayed closed).
     og next and og wait take one --kind or none: with several kinds they ask for any, and a kind not in kinds is
     given back (helper.og_take_task)."""
     kinds = tuple(kinds)
+    if prefer_board:  # og next keeps offering tasks we gave back: pick from the board, leaving those out
+        view = take_from_board(pnp_model, log, kinds, exclude)
+        if view is not None:
+            return view
     for i in range(len(RETRY_WAITS_S) + 1):
         try:
             return helper.og_take_task(kinds, pnp_model, level)
@@ -362,7 +394,7 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
         except (og_desk.DoorClosed, og_desk.RetryLater) as e:
             # og next waits on the door's choice and has run past og's 30 s limit on rd since 9 Dec, while og take
             # answers in seconds: pick from the board instead
-            view = take_from_board(pnp_model, log, kinds)
+            view = take_from_board(pnp_model, log, kinds, exclude)
             if view is not None:
                 return view
             if i == len(RETRY_WAITS_S):
@@ -526,13 +558,26 @@ def run(args, cfg: dict, backend: str, max_units: int) -> int:
             counts[r] = counts.get(r, 0) + 1
             done += 1
         given_back = 0
+        skip = recently_given_back()
+        repeats, prefer_board = 0, False
         while done < max_units:
             if stop_requested():
                 print("Stop requested: ending the run.")
                 break
-            view = take_next(pnp_model, args.level, args.wait_s, kinds=kinds)
+            view = take_next(pnp_model, args.level, args.wait_s, kinds=kinds, exclude=skip, prefer_board=prefer_board)
             if view is None:
                 break
+            if view["task"] in skip and not view.get("unexpected_kind"):
+                drop(view["task"], "already read by this workspace and given back", pnp_model, {})
+                repeats += 1
+                prefer_board = True
+                print(f"  og handed out {view['task'][:12]} again, which this workspace already gave back: "
+                      "given back unread; taking from the board from now on")
+                if repeats >= MAX_REPEATS:
+                    print(f"{repeats} tasks in a row were ones already given back: ending the run.", file=sys.stderr)
+                    break
+                continue
+            repeats = 0
             if view.get("unexpected_kind"):
                 given_back += 1
                 if given_back >= MAX_GIVEN_BACK:
@@ -546,6 +591,8 @@ def run(args, cfg: dict, backend: str, max_units: int) -> int:
             reader.timeout_s = base_timeout
             r = work_one(view["task"], reader, pnp_model, args.context_bytes)
             print(f"  -> {r}")
+            if r == "dropped":
+                skip.add(view["task"])
             counts[r] = counts.get(r, 0) + 1
             done += 1
             reader_errors = reader_errors + 1 if r == "reader_error" else 0
