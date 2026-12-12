@@ -227,12 +227,21 @@ def board(model: str = "") -> dict:
     return run_og(["board"], model=model, timeout=120)
 
 
-def takeable(board_answer: dict, kind: str = DEFAULT_KIND, limit: int = 10) -> list:
-    """Ids of tasks this account can take now, fewest live holders first. The door has the last word (race-cap)."""
+def show(task: str, model: str = "") -> dict:
+    """og show <task>: one task's public view (its ask and payload) and its thread. Read-only."""
+    if not TASK_ID_RE.match(str(task or "")):
+        raise Refused("bad-task", "a task id is 8 to 64 lower-case hex characters", "copy the id from og board", 2, {})
+    return run_og(["show", task], model=model, timeout=120)
+
+
+def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10) -> list:
+    """Ids of tasks this account can take now, fewest live holders first. The door has the last word (race-cap).
+    kind is one kind, a tuple of kinds, or empty for any kind."""
+    kinds = tuple(kind) if isinstance(kind, (list, tuple)) else ((kind,) if kind else ())
     rows = board_answer.get("tasks") if isinstance(board_answer.get("tasks"), list) else []
     ok = []
     for r in rows:
-        if not isinstance(r, dict) or r.get("you") != "takeable" or (kind and r.get("kind") != kind):
+        if not isinstance(r, dict) or r.get("you") != "takeable" or (kinds and r.get("kind") not in kinds):
             continue
         live = r.get("live") if isinstance(r.get("live"), dict) else {}
         if live.get("full") is True or not TASK_ID_RE.match(str(r.get("id") or "")):

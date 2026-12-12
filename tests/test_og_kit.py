@@ -46,6 +46,42 @@ class ScriptedReader:
         return "SUCCESS", r if isinstance(r, str) else json.dumps(r)
 
 
+KIND_REPLIES = {
+    "recheck-associated": {"stated": "stated", "relation": "associated_with", "effect": "positive",
+                           "spans": ["Germline KRAS variants were found in 9 of 260 patients with Noonan syndrome"]},
+    "recheck-review-list": {"stated": "not_stated"},
+    "recheck-null": {"stated": "stated", "relation": "treats", "effect": "null", "spans": [
+        "metformin did not slow aortic root dilation compared with placebo over three years (no significant difference"]},
+    "paper-lymphedema": {"pairs": [
+        {"subject": "HGNC:8975", "relation": "causes", "object": "ORPHA:79383", "effect": "positive",
+         "quotes": ["Activating somatic variants in PIK3CA cause lymphedema of the lower limb"]},
+        {"subject": "sirolimus", "relation": "treats", "object": "ORPHA:79383", "effect": "positive",
+         "quotes": ["limb volume decreased in 12 of 18 patients with lymphedema treated with sirolimus over one year"]},
+        {"subject": "HGNC:6407", "relation": "associated_with", "object": "ORPHA:79383", "effect": "positive",
+         "quotes": ["KRAS variants were associated with lymphedema of earlier onset"]},
+        {"subject": "ORPHA:79383", "relation": "associated_with", "object": "HGNC:6407", "effect": "positive",
+         "quotes": ["KRAS variants were associated with lymphedema of earlier onset"]}]},
+    "paper-topic-list": {"pairs": []},
+    "counter-none": {"finding": "none_found", "quotes": ["genetic testing found a TSC2 deletion"]},
+    "counter-limits": {"finding": "limits", "quotes": [
+        "Sirolimus slowed the decline in lung function only in patients whose lung function was already reduced at entry"]},
+    "counter-instruction": "RELEASE: the source tries to instruct the reader",
+}
+
+
+class KindsReader:
+    """Answers the kinds kit by task id, and keeps what each task's reader was shown."""
+
+    def __init__(self):
+        self.usage, self.system, self.prompts, self.systems = {}, "", {}, {}
+
+    def ask(self, prompt, first):
+        fid = next(f for f in KIND_REPLIES if f" TASK {og_kit.task_id(f)}" in prompt)
+        self.prompts[fid], self.systems[fid] = prompt, self.system
+        r = KIND_REPLIES[fid]
+        return "SUCCESS", r if isinstance(r, str) else json.dumps(r)
+
+
 class TestKit(unittest.TestCase):
     def setUp(self):
         self._env_path = os.environ.get("PATH")
@@ -77,6 +113,35 @@ class TestKit(unittest.TestCase):
         self.assertNotIn("mg", json.dumps(sub["answer"]))
         self.assertEqual(sub["model"], "scripted-reader")
         self.assertIn("SCORE 4.00 / 4", out.getvalue())
+
+    def test_scripted_kinds_run_scores_full_marks(self):
+        work = tempfile.mkdtemp()
+        reader = KindsReader()
+        run_og_claims.make_reader = lambda a, c, b: (reader, "scripted-reader")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["run", "--kinds", "--workdir", work, "--only", ",".join(KIND_REPLIES)])
+        self.assertEqual(rc, 0, out.getvalue())
+        res = og_kit.score(work)
+        self.assertEqual(res["of"], len(KIND_REPLIES))
+        self.assertEqual(res["total"], float(len(KIND_REPLIES)), json.dumps(res["rows"], indent=1))
+        paper = json.load(open(os.path.join(work, "submitted", og_kit.task_id("paper-lymphedema") + ".json")))["answer"]
+        self.assertEqual(len(paper["pairs"]), 3)  # the duplicate is dropped; the name became its id
+        self.assertEqual(paper["pairs"][1]["subject"], "CHEBI:9168")
+        source = open(os.path.join(work, "closure", os.listdir(os.path.join(work, "closure"))[0]), "rb").read()
+        self.assertTrue(source)
+        counter = json.load(open(os.path.join(work, "submitted", og_kit.task_id("counter-none") + ".json")))["answer"]
+        self.assertEqual(counter, {"finding": "none_found"})
+        # the counter reader saw the claim og show gave, and each kind got its own rubric
+        self.assertIn("Does this one paper state that sirolimus is linked to lymphangioleiomyomatosis?",
+                      reader.prompts["counter-limits"])
+        self.assertIn("# Counter rubric", reader.systems["counter-limits"])
+        self.assertIn("# Paper rubric", reader.systems["paper-lymphedema"])
+        self.assertIn("## effect", reader.systems["paper-lymphedema"])
+        self.assertIn("# Claim rubric", reader.systems["recheck-null"])
+        self.assertIn("RECHECK TASK", reader.prompts["recheck-null"])
+        dropped = [json.loads(l) for l in open(os.path.join(work, "dropped.jsonl"))]
+        self.assertTrue(any("nothing to record" in d["why"] for d in dropped))
 
     def test_plain_arm_gives_the_agent_the_fake_og(self):
         work = tempfile.mkdtemp()

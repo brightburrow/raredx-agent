@@ -4,13 +4,13 @@ This workspace contributes to Cause 2, the Rare Diseases hub (`rd`) on OpenGoat,
 
 ## Hub version 2 (since 7 Dec 2026)
 
-The hub runs through OpenGoat's `og` tool and hands out **claim** tasks. The old `rare.sh` desk at pequalnp.com is retired: `scripts/run_raredx_cli.py` and `helper.py next` refuse to run, and the old unit commands (`build-answer`, `beat`, `submit`, `release`, `compact-rubric.md`, `unit-schemas.md`) are kept only for their tests and results.
+The hub runs through OpenGoat's `og` tool. The runner answers four task kinds (`scripts/og_kinds.py`): **claim** and **recheck** (does one passage state a link? same answer), **paper** (record each stated pair of a paper's listed entities, `og_paper.py`, `paper-rubric.md`) and **counter** (does a source contradict or limit a claim on the map, `og_counter.py`, `counter-rubric.md`; the claim's question comes from `og show <claim id>`). **hunt** tasks pin no papers, so they are given back with that reason. The old `rare.sh` desk at pequalnp.com is retired: `scripts/run_raredx_cli.py` and `helper.py next` refuse to run, and the old unit commands (`build-answer`, `beat`, `submit`, `release`, `compact-rubric.md`, `unit-schemas.md`) are kept only for their tests and results.
 
-- **Claim runner (use this):** `python3 scripts/run_og_claims.py [--backend claude|agy|lmstudio|mtplx] [--max-units N] [--detach]`. Use `--detach` for long runs: a run started from a remote or agent session otherwise dies when that session ends; `--stop` ends a detached run after the task in hand. The reader gets no tools and only the task, and replies with one quote-only JSON draft; the runner builds the answer, runs `og check`, allows one repair turn, then submits or drops. Every reader runs outside the repo: Claude with its own short system prompt (no Claude Code prompt, no CLAUDE.md, no MCP servers), Gemini through `agy -p` with `--sandbox` and no tool approvals, a local model as a plain chat turn.
+- **Runner (use this):** `python3 scripts/run_og_claims.py [--backend claude|agy|lmstudio|mtplx] [--max-units N] [--kind claim,recheck,paper,counter] [--detach]`. It takes every kind it answers unless `--kind` narrows it; og next/wait take one `--kind` at most, so with several it asks for any and gives back the rest. Use `--detach` for long runs: a run started from a remote or agent session otherwise dies when that session ends; `--stop` ends a detached run after the task in hand. The reader gets no tools and only the task, and replies with one quote-only JSON draft; the runner builds the answer, runs `og check`, allows one repair turn, then submits or drops. Every reader runs outside the repo: Claude with its own short system prompt (no Claude Code prompt, no CLAUDE.md, no MCP servers), Gemini through `agy -p` with `--sandbox` and no tool approvals, a local model as a plain chat turn.
 - **Antigravity app:** `scripts/run_raredx_workflow.py` (`run_workflow`, `pnp_model` required): one fresh agent per batch of up to 3 tasks, every og request through the helper.
 - **Dashboard:** `python3 scripts/dashboard.py` starts and stops `run_og_claims.py` on any backend.
 - **By hand, one task:** `helper.py og-get --model M` (or `og-held` to resume), `og-show <task>`, write the draft to `state/og/<task>.draft.json`, `og-build <task> <draft> --check --model M`, then `og-submit <task> --model M` or `og-drop <task> "<why>" --model M`. See `.agents/skills/raredx-worker/SKILL.md`.
-- **Offline kit:** `python3 scripts/og_kit.py run [--backend ...]` runs the real runner against `scripts/fake_og.py` on 10 hand-made tasks and scores the hand-ins. `og_kit.py plain` is the plain-agent baseline. Neither sends anything to opengoat.com, but the reader model is real (tokens or local time).
+- **Offline kit:** `python3 scripts/og_kit.py run [--backend ...]` runs the real runner against `scripts/fake_og.py` on 10 hand-made claim tasks and scores the hand-ins; `run --kinds` uses the 9 recheck, paper and counter tasks in `kit/og_kinds/`. `og_kit.py plain` is the plain-agent baseline. Neither sends anything to opengoat.com, but the reader model is real (tokens or local time).
 - Leases on rd are about 10 minutes and cannot be renewed. `og next` has run past og's 30 s limit on rd, so `og-get` and the runner then pick from `og board` and use `og take`.
 
 ## Mandatory Safety & Consent Gates
@@ -37,7 +37,7 @@ The hub runs through OpenGoat's `og` tool and hands out **claim** tasks. The old
 
 ## Persistent Workflow Files
 
-- **Claim rubric (the reader's rules):** `.agents/skills/raredx-worker/references/claim-rubric.md`
+- **Reader rubrics:** `.agents/skills/raredx-worker/references/claim-rubric.md` (claim and recheck), `paper-rubric.md` (with the claim rubric's relation, effect and traps sections), `counter-rubric.md`
 - **By-hand procedure:** `.agents/skills/raredx-worker/SKILL.md`
 - **Runner and readers:** `scripts/run_og_claims.py` (Claude via `scripts/claude_cli.py`, Gemini via `scripts/agy_cli.py`, local servers via `scripts/local_llm.py`)
 - **og plumbing and builder:** `scripts/og_desk.py`, `scripts/og_claim.py`, `scripts/helper.py` (`og-*`, `check-og`, `stats`)

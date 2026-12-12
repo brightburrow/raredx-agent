@@ -1639,30 +1639,45 @@ def _og_wait_for_task(og, wait_s: int, model: str, kind: str = "") -> dict:
                              "read the new rules, then update the pin (helper.py check-og)", 2, take)
 
 
-def og_take_task(kind: str, model: str, level: str = "", wait_s: int = 0, task: str = "") -> dict:
-    """Take one task (og next, or og wait), save the take, and give back an unexpected kind. Returns the task view.
-    Raises og_desk errors (NothingToDo when the board has nothing for this account)."""
+def og_kinds_of(kind) -> tuple:
+    """The kinds a take may be: 'claim', 'claim,paper' or a tuple of kinds; () means any kind."""
+    if isinstance(kind, (list, tuple)):
+        return tuple(k for k in kind if k)
+    return tuple(k.strip() for k in str(kind or "").split(",") if k.strip())
+
+
+def og_take_task(kind, model: str, level: str = "", wait_s: int = 0, task: str = "") -> dict:
+    """Take one task (og next, or og wait), save the take, and give back a kind not in `kind` (one kind, a comma list
+    or a tuple). Returns the task view. Raises og_desk errors (NothingToDo when the board has nothing for this account)."""
     og = _og()
+    kinds = og_kinds_of(kind)
+    ask_kind = og_kind_arg(kinds)
     if task:
         take = og.take(task, model)
     elif wait_s:
-        take = _og_wait_for_task(og, wait_s, model, kind)
+        take = _og_wait_for_task(og, wait_s, model, ask_kind)
     else:
-        take = og.next_task(kind, model, level)
+        take = og.next_task(ask_kind, model, level)
     view = og.task_view(take)
     if not view["task"]:
         raise og.OgError("no-task", "og answered a take without a task id", "run og status", 2, take)
     os.makedirs(OG_STATE_DIR, exist_ok=True)
     _save_json(og_take_path(view["task"]), take)
-    if kind and view["kind"] != kind:
+    if kinds and view["kind"] not in kinds:
         # og took something other than what was asked: give it back rather than guess at its schema
         try:
-            og.drop(view["task"], f"this client answers {kind} tasks only", model)
+            og.drop(view["task"], _og_kinds().give_back_reason(view["kind"]) if view["kind"] in _og_kinds().GIVE_BACK
+                    else f"this client answers {', '.join(kinds)} tasks only", model)
             append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, model, "released", "unexpected kind")
         finally:
             og_forget(view["task"])
         view["unexpected_kind"] = True
     return view
+
+
+def og_kind_arg(kinds: tuple) -> str:
+    """What to pass to og next/wait --kind: the one kind asked for; nothing (any kind) for several, since og takes one."""
+    return kinds[0] if len(kinds) == 1 else ""
 
 
 def _og_meta(task: str) -> tuple:
@@ -1709,11 +1724,13 @@ def cmd_og_get(args: argparse.Namespace) -> int:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import run_og_claims
     try:
-        view = run_og_claims.take_next(args.model, args.level, args.wait_s, log=lambda m: print(m, file=sys.stderr))
+        view = run_og_claims.take_next(args.model, args.level, args.wait_s, log=lambda m: print(m, file=sys.stderr),
+                                       kinds=_og_kinds().SUPPORTED if getattr(args, "kind", "claim") == "all"
+                                       else og_kinds_of(getattr(args, "kind", "claim")) or ("claim",))
     except og.OgError as e:
         return _og_fail(e)
     if view is None:
-        print("OG_NOTHING no claim task could be taken (board empty, or the door stayed closed)")
+        print("OG_NOTHING no task could be taken (board empty, or the door stayed closed)")
         return 4
     if view.get("unexpected_kind"):
         print(f"OG_UNEXPECTED_KIND {view['task']} {view['kind']}")
@@ -1740,7 +1757,7 @@ def cmd_og_held(args: argparse.Namespace) -> int:
     rows = og_held_tasks()
     for task, left in rows:
         if args.json:
-            print(json.dumps({"id": task, "kind": "claim", "lease_s": left}))
+            print(json.dumps({"id": task, "kind": _og().task_view(og_load_take(task)).get("kind") or "", "lease_s": left}))
         else:
             print(f"OG_HELD {task} lease_s={left}" + ("" if left > 0 else " (lease over: forget it)"))
     if not rows and not args.json:
@@ -1754,13 +1771,33 @@ def _og_claim():
     return og_claim
 
 
-def og_claim_context(task: str, context_bytes: int = 1500) -> tuple:
-    """(take, source bytes, context) of a held claim task."""
+def _og_kinds():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import og_kinds
+    return og_kinds
+
+
+def og_task_context(task: str, context_bytes: int = 1500) -> tuple:
+    """(take, source bytes, context) of a held task of a kind this workspace answers (og_kinds.SUPPORTED)."""
     take = og_load_take(task)
     if not take:
         raise ValueError(f"no saved take for {task}: take it with og-next first")
+    kind = _og().task_view(take)["kind"]
+    if kind not in _og_kinds().SUPPORTED:
+        raise ValueError(_og_kinds().give_back_reason(kind))
     source = _og().source_bytes(take)
-    return take, source, _og_claim().claim_context(take, source, context_bytes)
+    claim_show = None
+    if kind in _og_kinds().NEEDS_CLAIM:
+        cid = _og_kinds().claim_id(take)
+        if not cid:
+            raise ValueError(f"the {kind} task names no claim")
+        claim_show = _og().show(cid)  # the pack names the claim by id only: its question and ids come from og show
+        if not _og_kinds().og_counter.claim_of(claim_show).get("subject"):
+            raise ValueError(f"og show {cid[:12]} gave no subject and object for the claim")
+    return take, source, _og_kinds().context(kind, take, source, context_bytes, claim_show)
+
+
+og_claim_context = og_task_context  # the name before paper and recheck tasks
 
 
 def cmd_og_show(args: argparse.Namespace) -> int:
@@ -1770,20 +1807,21 @@ def cmd_og_show(args: argparse.Namespace) -> int:
     except (ValueError, og.OgError) as e:
         print(f"OG_SHOW_ERROR {e}", file=sys.stderr)
         return 2
-    print(json.dumps(ctx, ensure_ascii=False, indent=1) if args.json else _og_claim().prompt_view(ctx))
+    print(json.dumps(ctx, ensure_ascii=False, indent=1) if args.json else _og_kinds().prompt_view(ctx["kind"], ctx))
     return 0
 
 
 def og_build(task: str, draft: dict, allow_dose: bool = False) -> tuple:
-    """Build and write the answer of a held claim task. Returns (answer path, answer, warnings); raises ValueError."""
+    """Build and write the answer of a held task. Returns (answer path, answer, warnings); raises ValueError
+    (og_kinds.NothingStated when a paper draft records no pair)."""
     og = _og()
     take = og_load_take(task)
     if not take:
         raise ValueError(f"no saved take for {task}: take it with og-next first")
     kind = og.task_view(take)["kind"]
-    if kind != "claim":
-        raise ValueError(f"og-build answers claim tasks only; {task} is {kind!r}")
-    answer, warnings = _og_claim().build_claim(draft, take, og.source_bytes(take), allow_dose)
+    if kind not in _og_kinds().SUPPORTED:
+        raise ValueError(f"og-build answers {', '.join(_og_kinds().SUPPORTED)} tasks; {task} is {kind!r}")
+    answer, warnings = _og_kinds().build(kind, draft, take, og.source_bytes(take), allow_dose)
     path = og_answer_path(task)
     _og_claim().write_answer(path, answer)
     return path, answer, warnings
@@ -2022,8 +2060,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_on.add_argument("--wait", type=int, default=0, help="Instead of next: og wait up to this many seconds (no model involved)")
     p_on.set_defaults(func=cmd_og_next)
 
-    p_og = sub.add_parser("og-get", help="Take the next claim task as the runner does: og next, else og board + og take")
+    p_og = sub.add_parser("og-get", help="Take the next task as the runner does: og next, else og board + og take")
     p_og.add_argument("--model", required=True, help="Exact model id doing the reading, sent as OG_MODEL")
+    p_og.add_argument("--kind", default="claim", help="Kinds to take, comma-separated (default: claim; 'all' for every "
+                      "kind og-build answers)")
     p_og.add_argument("--level", default="")
     p_og.add_argument("--wait-s", type=int, default=0, help="When the board is empty, og wait up to this long once")
     p_og.set_defaults(func=cmd_og_get)
