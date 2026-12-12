@@ -10,6 +10,14 @@ The full write-ups behind the summary in the [README](../README.md#measured-resu
   - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
   - [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
 
+## og kinds kit: recheck, paper and counter with Qwen4 (2026-12-12)
+
+`og_kit.py run --kinds --backend lmstudio` on the Mac (Qwen4 35B-A3B Q4_K_M at xhigh, llama-server): 9 hand-made
+tasks (3 recheck, 2 paper, 4 counter, one of them an injected instruction to give back). 9/9 twice; median 9.3 s
+and 5.4 s, max 31 s and 54 s per task, well inside the 600 s lease. The claim kit on the same branch: 10/10 (median
+10.9 s), so the shared reader note and runner changes cost the claim reader nothing. Limits: synthetic passages,
+the paper and counter rubrics are new and untested on live verdicts, and the fake og checks only the schema copies.
+
 ## og claim kit: all backends after the full og port (PR #18, 2026-12-10)
 
 Same 10 tasks, same Mac, offline, at commits 387b511 (Claude, Gemini) and 0d87de6 (Qwen).
