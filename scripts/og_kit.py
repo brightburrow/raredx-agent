@@ -205,16 +205,20 @@ def run(args) -> int:
     if args.backend in ("lmstudio", "mtplx") and args.backend not in (real_cfg.get("local_servers") or {}):
         print(f"Note: no local_servers.{args.backend} in {src_cfg}: using the built-in defaults (pass --config "
               "with the config that names your server's port and model)", file=sys.stderr)
-    cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing") if k in real_cfg}
+    cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing", "gemini_handoff") if k in real_cfg}
     cfg.update({"owner_approved": True, "max_units_per_run": len(index)})  # offline: no hub, nothing handed in
     cfg_path = os.path.join(state, "config.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
     argv = ["--config", cfg_path, "--backend", args.backend]
     for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
-                    ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", ""))):
+                    ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", "")),
+                    ("--gemini-handoff-bin", getattr(args, "gemini_handoff_bin", "")),
+                    ("--handoff-mode", getattr(args, "handoff_mode", ""))):
         if v:
             argv += [flag, v]
+    if getattr(args, "workers", 1) and int(args.workers) > 1:
+        argv += ["--workers", str(int(args.workers))]
     print(f"Kit folder: {workdir} ({len(index)} tasks)")
     rc = run_og_claims.main(argv)
     report(workdir)
@@ -307,9 +311,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     pr = sub.add_parser("run")
-    pr.add_argument("--backend", default="claude", choices=("claude", "agy", "mtplx", "lmstudio"))
+    pr.add_argument("--backend", default="claude", choices=("claude", "agy", "gemini-handoff", "mtplx", "lmstudio"))
     pr.add_argument("--claude-bin", default="")
     pr.add_argument("--agy-bin", default="")
+    pr.add_argument("--gemini-handoff-bin", default="")
+    pr.add_argument("--handoff-mode", choices=("", "chat", "task"), default="")
+    pr.add_argument("--workers", type=int, default=1)
     pr.add_argument("--config", default="", help="Read local_servers and og_routing from this config "
                                                  "(default: state/config.json of this checkout)")
     pr.add_argument("--model", default="")

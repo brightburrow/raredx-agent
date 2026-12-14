@@ -33,6 +33,7 @@ import datetime
 import functools
 import glob
 import hashlib
+import threading
 import json
 import os
 import re
@@ -169,6 +170,9 @@ def load_table(prefix: str) -> list:
     return rows
 
 
+_RUN_LOG_LOCK = threading.Lock()
+
+
 def append_run_log(
     unit: str,
     kind: str,
@@ -195,8 +199,10 @@ def append_run_log(
             entry["usage"] = json.loads(usage_json) if isinstance(usage_json, str) else usage_json
         except Exception:
             pass
-    with open(RUN_LOG, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
+    with _RUN_LOG_LOCK:
+        with open(RUN_LOG, "a", encoding="utf-8") as f:
+            f.write(line)
     return entry
 
 

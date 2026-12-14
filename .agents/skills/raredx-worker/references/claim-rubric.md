@@ -1,6 +1,6 @@
 # Claim rubric (rd hub version 2, OpenGoat og)
 
-Checked against the rd rules version eacfce0dc588 and the claim answer schema served with it (11 Dec 2026).
+Checked against the rd rules version 933d854b396c and the claim answer schema served with it (14 Dec 2026).
 
 A claim task asks: does this one source state that SUBJECT is linked to OBJECT? You get the hub's question, the two
 ids (with names from the pinned tables when known), and the PASSAGE the task points at, with some context around it.
@@ -42,10 +42,12 @@ substance, with no stated action, is `associated_with` at most.
 
 - `stated`: the text says the claim. Then `relation` and `effect` are required, and spans.
 - `stated_differently`: the text reports a finding that links these two, but not as asked: another relation (it
-  says the drug activates where the ask says inhibits), the other direction (the disease changes the gene), or one
-  of the two named more narrowly or broadly than asked (asked about motor neuron disease, the text names SMARD1, a
-  subtype; tremor against FXTAS; breast cancer against TNBC). Give spans; give `relation` and `effect` when the
-  text makes them clear.
+  says the drug activates where the ask says inhibits), the other direction on a directional ask (the disease changes
+  the gene when asked whether the gene acts on the disease), or one of the two named more narrowly or broadly than
+  asked (asked about motor neuron disease, the text names SMARD1, a subtype; tremor against FXTAS; breast cancer
+  against TNBC). For an undirected "is linked to" ask where `relation` is symmetric `associated_with`, do not use
+  `stated_differently` just for direction unless one entity is narrower or broader. Give spans; give `relation` and
+  `effect` when the text makes them clear.
 - `not_stated`: the text does not make the claim. No spans, no relation. Only `note` may follow.
 
 Which one:
@@ -77,9 +79,11 @@ Which one:
 - `negative`: the text reports the opposite, in words that say so (quote them). Never with `binds` or `modulates`.
 - `null`: tested in this population, and the text says in so many words there was no significant effect (quote
   them). A missing p-value or "not significant" alone is not null.
-- `unclear`: everything else: relapse after response, refractory cases, opening background statements summarizing
-  prior work (not this study's own finding), subgroup-only results, comparator or combination arms, hypotheses and
-  questions.
+- `unclear`: everything else: relapse after response, refractory cases, opening background or introduction sentences
+  summarizing prior work when this study investigates something else (e.g. "Background: X is caused by Y [12]; here
+  we studied Z"), bare passing descriptors not tested in the paper ("the mTOR inhibitor everolimus"), variants of
+  uncertain significance (VUS), subgroup-only results, comparator or combination arms, hypotheses and questions. Do
+  not use `positive` when your own reading notes that the sentence is only background or prior work.
 
 ## Optional fields (only when the text gives them)
 
