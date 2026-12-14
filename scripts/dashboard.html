@@ -189,7 +189,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
         <label for="units">Tasks</label>
         <div class="stepper">
           <button type="button" id="dec" aria-label="Fewer tasks">−</button>
-          <input id="units" type="number" min="1" max="50" value="5">
+          <input id="units" type="number" min="1" max="500" value="5">
           <button type="button" id="inc" aria-label="More tasks">+</button>
         </div>
       </div>
@@ -219,7 +219,17 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
+          <option value="xhigh">XHigh</option>
         </select>
+      </div>
+      <div class="field wide">
+        <label>Task kinds</label>
+        <div class="seg" id="kindPick" role="group" aria-label="Task kinds">
+          <button type="button" data-k="claim" aria-pressed="true">Claim</button>
+          <button type="button" data-k="recheck" aria-pressed="true">Recheck</button>
+          <button type="button" data-k="paper" aria-pressed="true">Paper</button>
+          <button type="button" data-k="counter" aria-pressed="true">Counter</button>
+        </div>
       </div>
     </div>
     <div class="actions">
@@ -235,7 +245,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   <div class="tiles">
     <div class="tile"><div class="label">Cost</div><div class="value" id="tCost">–</div><div class="sub">API list prices, all logged units</div></div>
     <div class="tile"><div class="label">Submitted</div><div class="value" id="tSub">–</div><div class="sub" id="tSubSub"></div></div>
-    <div class="tile"><div class="label">Cost per submitted unit</div><div class="value" id="tPer">–</div><div class="sub">includes released units' cost</div></div>
+    <div class="tile"><div class="label">Cost per submitted unit</div><div class="value" id="tPer">–</div><div class="sub" id="tPerSub">includes released units' cost</div></div>
     <div class="tile"><div class="label">Tokens</div><div class="value" id="tTok">–</div><div class="sub" id="tTokSub"></div></div>
   </div>
 
@@ -312,8 +322,10 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   }
   function modelName(m) {
     var x = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/.exec(m || "");
-    if (!x) return m || "";
-    return x[1].charAt(0).toUpperCase() + x[1].slice(1) + " " + x[2] + "." + x[3];
+    if (x) return x[1].charAt(0).toUpperCase() + x[1].slice(1) + " " + x[2] + "." + x[3];
+    var g = /^gemini-(\d+)-(hydrogen|neon|carbon)(?:-(none|low|medium|high|xhigh|max))?$/i.exec(m || "");
+    if (g) return "Gemini " + g[1] + " " + cap(g[2].toLowerCase()) + (g[3] ? " · " + g[3].toLowerCase() : "");
+    return m || "";
   }
   function when(iso) {
     var d = new Date(iso);
@@ -337,19 +349,48 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   }
   seg("filter", "filter", function () { state.shown = 100; renderRows(); });
 
-  function clampUnits(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(50, v)); }
+  function clampUnits(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(500, v)); }
   $("dec").onclick = function () { $("units").value = clampUnits($("units").value) - 1 || 1; };
   $("inc").onclick = function () { $("units").value = clampUnits(clampUnits($("units").value) + 1); };
   $("units").onchange = function () { $("units").value = clampUnits($("units").value); };
 
-  // The model choice is for Claude: Gemini uses og_routing.claim_agy, a local server the model it has loaded
+  // Multi-toggle for task kinds (at least one stays active)
+  $("kindPick").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    var active = Array.prototype.filter.call($("kindPick").children, function (c) { return c.getAttribute("aria-pressed") === "true"; });
+    if (b.getAttribute("aria-pressed") === "true" && active.length <= 1) return;
+    b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  });
+  function selectedKinds() {
+    return Array.prototype.filter.call($("kindPick").children, function (c) { return c.getAttribute("aria-pressed") === "true"; })
+      .map(function (c) { return c.dataset.k; });
+  }
+
+  // Model choices depend on the backend: Claude models, Gemini (agy) models, or disabled for local servers
   var cfgBackend = "";
   var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", mtplx: "MTPLX", lmstudio: "LM Studio" };
+  var MODEL_OPTIONS = {
+    claude: [["", "Recommended"], ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"]],
+    agy: [["", "Recommended"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"]],
+  };
+  var lastModelBackend = "";
   function syncModel() {
-    var b = $("backend").value || cfgBackend;
-    var notClaude = !!b && b !== "claude";
-    $("model").disabled = notClaude;
-    if (notClaude) $("model").value = "";
+    var b = $("backend").value || cfgBackend || "claude";
+    var opts = MODEL_OPTIONS[b];
+    if (b !== lastModelBackend) {
+      var sel = $("model");
+      sel.textContent = "";
+      (opts || [["", "Loaded model"]]).forEach(function (pair) {
+        var o = el("option", null, pair[1]);
+        o.value = pair[0];
+        sel.appendChild(o);
+      });
+      sel.value = "";
+      lastModelBackend = b;
+    }
+    $("model").disabled = !opts;
+    if (!opts) $("model").value = "";
     $("backend").options[0].textContent = cfgBackend ? "From config (" + (BACKEND_NAMES[cfgBackend] || cfgBackend) + ")" : "From config";
   }
   $("backend").onchange = syncModel;
@@ -359,7 +400,8 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   $("start").onclick = function () {
     var body = {
       max_units: clampUnits($("units").value),
-      backend: $("backend").value, model: $("model").value, effort: $("effort").value
+      backend: $("backend").value, model: $("model").value, effort: $("effort").value,
+      kinds: selectedKinds()
     };
     $("start").disabled = true;
     say("Starting…");
@@ -443,7 +485,13 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       $("tCost").textContent = usd(s.cost_usd);
       $("tSub").textContent = String(s.submitted);
       $("tSubSub").textContent = s.units + " logged · " + s.released + " released" + (s.points_sent ? " · " + s.points_sent + " pts offered" : "");
-      $("tPer").textContent = usd3(s.cost_per_submitted_usd);
+      if (s.free_submitted && s.priced_submitted) {
+        $("tPer").textContent = usd3(s.cost_per_priced_submitted_usd);
+        $("tPerSub").textContent = "priced models only · " + s.free_submitted + " local/unpriced";
+      } else {
+        $("tPer").textContent = usd3(s.cost_per_submitted_usd);
+        $("tPerSub").textContent = "includes released units' cost";
+      }
       $("tTok").textContent = tok(s.tokens);
       $("tTokSub").textContent = tok(s.cache_read_tokens) + " from cache · " + tok(s.output_tokens) + " output";
       var kinds = $("kinds"); kinds.textContent = "";
@@ -538,7 +586,9 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   refreshStatus(); refreshUnits(); refreshRuns().then(pollLog);
   setInterval(refreshStatus, 2000);
   setInterval(pollLog, 1500);
-  setInterval(function () { refreshUnits(); }, state.running ? 3000 : 5000);
+  (function scheduleUnits() {
+    setTimeout(function () { refreshUnits().then(scheduleUnits); }, state.running ? 3000 : 5000);
+  })();
   setInterval(refreshRuns, 10000);
 })();
 </script>

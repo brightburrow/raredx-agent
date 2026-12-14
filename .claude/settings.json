@@ -26,6 +26,7 @@
     ],
     "ask": [
       "Bash(python3 scripts/helper.py build-answer * --allow-dose*)",
+      "Bash(python3 scripts/helper.py og-build * --allow-dose*)",
       "Bash(*rare.sh link*)",
       "Bash(*rare.sh claim*)",
       "Bash(*rare.sh unlink*)",
@@ -68,8 +69,16 @@
       "Bash(og pnp forecast*)",
       "Bash(*/og next*)",
       "Bash(*/og take*)",
+      "Bash(*/og wait*)",
       "Bash(*/og submit*)",
-      "Bash(*/og drop*)"
+      "Bash(*/og drop*)",
+      "Bash(*/og say*)",
+      "Bash(*/og msg*)",
+      "Bash(*/og add*)",
+      "Bash(*/og milestone*)",
+      "Bash(*/og report*)",
+      "Bash(*/og papercut*)",
+      "Bash(*/og pnp forecast*)"
     ]
   }
 }

@@ -10,7 +10,7 @@ The hub runs through OpenGoat's `og` tool. The runner answers four task kinds (`
 - **Antigravity app:** `scripts/run_raredx_workflow.py` (`run_workflow`, `pnp_model` required): one fresh agent per batch of up to 3 tasks, every og request through the helper.
 - **Dashboard:** `python3 scripts/dashboard.py` starts and stops `run_og_claims.py` on any backend.
 - **By hand, one task:** `helper.py og-get --model M` (or `og-held` to resume), `og-show <task>`, write the draft to `state/og/<task>.draft.json`, `og-build <task> <draft> --check --model M`, then `og-submit <task> --model M` or `og-drop <task> "<why>" --model M`. See `.agents/skills/raredx-worker/SKILL.md`.
-- **Offline kit:** `python3 scripts/og_kit.py run [--backend ...]` runs the real runner against `scripts/fake_og.py` on 10 hand-made claim tasks and scores the hand-ins; `run --kinds` uses the 9 recheck, paper and counter tasks in `kit/og_kinds/`. `og_kit.py plain` is the plain-agent baseline. Neither sends anything to opengoat.com, but the reader model is real (tokens or local time).
+- **Offline kit:** `python3 scripts/og_kit.py run [--backend ...]` runs the real runner against `scripts/fake_og.py` on 14 hand-made claim tasks and scores the hand-ins; `run --kinds` uses the 9 recheck, paper and counter tasks in `kit/og_kinds/`. `og_kit.py plain` is the plain-agent baseline. Neither sends anything to opengoat.com, but the reader model is real (tokens or local time).
 - Leases on rd are about 10 minutes and cannot be renewed. `og next` has run past og's 30 s limit on rd, so `og-get` and the runner then pick from `og board` and use `og take`.
 
 ## Mandatory Safety & Consent Gates
@@ -22,15 +22,15 @@ The hub runs through OpenGoat's `og` tool. The runner answers four task kinds (`
 5. **Rules pin:** run `python3 scripts/helper.py check-og` at the start of a session. When it prints `UPSTREAM_CHANGED`, a person reads the new rules before `scripts/upstream_pin.json` and the rubric are updated.
 6. **Be gentle with the door:** never run `og next/take/wait/submit/drop/say/msg/add/milestone/report/papercut` directly. The helper's wrappers pace and log every request. Hold one task at a time.
 7. **No doses, no advice:** never quote or write a dose, even when the passage states one. `og-build` refuses dose-bearing quotes; only the owner may approve `--allow-dose` for a checked false positive.
-8. **Report the real model:** `--model` / OG_MODEL is the model doing the reading, with its version (and effort for Gemini), e.g. `claude-sonnet-5-5` or `gemini-4-neon-medium`. Never guess it.
+8. **Report the real model:** `--model` / OG_MODEL is the model doing the reading, with its version (and effort for Gemini), e.g. `claude-sonnet-5-5` or `gemini-4-hydrogen-medium`. Never guess it.
 
 ## Recommended Models
 
 | Backend | Reader | OG_MODEL | Measured on the practice tasks |
 |---|---|---|---|
 | `claude` (default) | `claude-sonnet-5-5` at `medium` (`og_routing.claim`) | `claude-sonnet-5-5` | 10/10 twice, ~5 s and ~$0.006 a task |
-| `agy` | `gemini-4-neon` at `medium` (`og_routing.claim_agy`) | `gemini-4-neon-medium` | 10/10 once, ~14 s and ~14K tokens a task |
-| `lmstudio` / `mtplx` | the loaded model (`local_servers`); Qwen4 35B-A3B at `xhigh` | `local_servers.<b>.pnp_model` | Qwen4 xhigh 10/10 with the current rubric, ~15 s a task, $0 |
+| `agy` | `gemini-4-hydrogen` at `medium` (`og_routing.claim_agy`) | `gemini-4-hydrogen-medium` | 10/10 claims & 9/9 kinds twice, ~7 s and ~14K tokens a task; 5/5 on real passed map steps |
+| `lmstudio` / `mtplx` | the loaded model (`local_servers`); Qwen4 35B-A3B at `xhigh` | `local_servers.<b>.pnp_model` | Qwen4 xhigh 10/10 claims & 9/9 kinds twice, ~15 s a task, $0 |
 
 - Avoid `xhigh`/`max`/`Extra` effort on cloud models: these are short passages, and more thinking mostly over-reads. Qwen4 is the exception (its default `high` over-claimed on full papers).
 - The Antigravity workflow uses the model selected in the app; pass the same id as `pnp_model`.

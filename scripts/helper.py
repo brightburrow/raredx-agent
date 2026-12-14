@@ -632,6 +632,9 @@ _TYPO = {
     "µ": "μ",
 }
 _INVISIBLE = {"­", "​", "‌", "‍", "⁠", "﻿"}
+# Escaped or raw inline formatting tags seen in PMC abstracts (e.g. "&lt;i&gt;KCNK16&lt;/i&gt;").
+# Skipped only during non-verbatim fallback matching; the returned span always uses the source's exact bytes.
+_INLINE_TAG_RE = re.compile(r"(?:&lt;|<)/?(?:i|b|u|em|strong|sub|sup|italic|bold)(?:&gt;|>)", re.IGNORECASE)
 
 
 def _norm_char(ch: str) -> str:
@@ -643,24 +646,38 @@ def _norm_char(ch: str) -> str:
 @functools.lru_cache(maxsize=16)
 def normalize_with_map(text: str) -> tuple:
     """Return (normalized text, starts, ends): normalized char i comes from text[starts[i]:ends[i]].
-    Typography is folded (see _TYPO, NFKC) and every run of whitespace becomes one space."""
+    Typography and inline HTML formatting tags are folded (see _TYPO, _INLINE_TAG_RE, NFKC) and every run of
+    whitespace becomes one space."""
+    skip = {}
+    for m in _INLINE_TAG_RE.finditer(text):
+        skip[m.start()] = m.end()
     out, starts, ends = [], [], []
-    for i, ch in enumerate(text):
+    i = 0
+    n = len(text)
+    while i < n:
+        if i in skip:
+            i = skip[i]
+            continue
+        ch = text[i]
         m = _norm_char(ch)
         if not m:
+            i += 1
             continue
         if m.isspace():
             if out and out[-1] == " ":
                 ends[-1] = i + 1
+                i += 1
                 continue
             out.append(" ")
             starts.append(i)
             ends.append(i + 1)
+            i += 1
             continue
         for mc in m:
             out.append(mc)
             starts.append(i)
             ends.append(i + 1)
+        i += 1
     return "".join(out), tuple(starts), tuple(ends)
 
 
@@ -688,6 +705,43 @@ def context_snippet(passage_bytes: bytes, start: int, end: int, pad: int = 40) -
     return passage_bytes[lo:hi].decode("utf-8", "replace").replace("\n", " ")
 
 
+def decode_utf8_with_offsets(data: bytes) -> tuple:
+    """Decode bytes as UTF-8 (replacing invalid sequences with U+FFFD) and return (text, byte_offsets)
+    where byte_offsets[i] is the exact byte index in `data` of text[i], and byte_offsets[len(text)] == len(data)."""
+    parts = []
+    offsets = []
+    pos = 0
+    n = len(data)
+    while pos < n:
+        try:
+            chunk = data[pos:].decode("utf-8")
+            if chunk.isascii():
+                offsets.extend(range(pos, pos + len(chunk)))
+            else:
+                b = pos
+                for ch in chunk:
+                    offsets.append(b)
+                    b += len(ch.encode("utf-8"))
+            parts.append(chunk)
+            pos = n
+        except UnicodeDecodeError as e:
+            if e.start > 0:
+                good = data[pos:pos + e.start].decode("utf-8")
+                if good.isascii():
+                    offsets.extend(range(pos, pos + len(good)))
+                else:
+                    b = pos
+                    for ch in good:
+                        offsets.append(b)
+                        b += len(ch.encode("utf-8"))
+                parts.append(good)
+            offsets.append(pos + e.start)
+            parts.append("\ufffd")
+            pos += e.end
+    offsets.append(n)
+    return "".join(parts), offsets
+
+
 def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="span") -> dict:
     if isinstance(item, str):
         quote = item
@@ -709,9 +763,16 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
 
     matches = find_byte_spans(passage_bytes, quote)
     if not matches:
-        text = passage_bytes.decode("utf-8", "replace")
+        text, byte_offsets = decode_utf8_with_offsets(passage_bytes)
         char_hits = find_normalized(text, quote)
-        matches = [(len(text[:cs].encode("utf-8")), len(text[:ce].encode("utf-8"))) for cs, ce in char_hits]
+        matches = []
+        for cs, ce in char_hits:
+            bs, be = byte_offsets[cs], byte_offsets[ce]
+            try:
+                passage_bytes[bs:be].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            matches.append((bs, be))
         if matches:
             _note(
                 f"{label}: {quote!r} is not verbatim; matched after folding quotes/dashes/whitespace. "
@@ -1811,7 +1872,7 @@ def cmd_og_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def og_build(task: str, draft: dict, allow_dose: bool = False) -> tuple:
+def og_build(task: str, draft: dict, allow_dose: bool = False, context_bytes: int = 1500) -> tuple:
     """Build and write the answer of a held task. Returns (answer path, answer, warnings); raises ValueError
     (og_kinds.NothingStated when a paper draft records no pair)."""
     og = _og()
@@ -1821,7 +1882,7 @@ def og_build(task: str, draft: dict, allow_dose: bool = False) -> tuple:
     kind = og.task_view(take)["kind"]
     if kind not in _og_kinds().SUPPORTED:
         raise ValueError(f"og-build answers {', '.join(_og_kinds().SUPPORTED)} tasks; {task} is {kind!r}")
-    answer, warnings = _og_kinds().build(kind, draft, take, og.source_bytes(take), allow_dose)
+    answer, warnings = _og_kinds().build(kind, draft, take, og.source_bytes(take), allow_dose, context_bytes=context_bytes)
     path = og_answer_path(task)
     _og_claim().write_answer(path, answer)
     return path, answer, warnings

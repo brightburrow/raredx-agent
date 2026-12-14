@@ -139,7 +139,7 @@ def raise_for(obj: dict, rc: int):
     exit_code = obj.get("exit") if isinstance(obj.get("exit"), int) else rc
     if exit_code == 1:
         raise CheckFailed(code, fact, fix, 1, obj)
-    if exit_code == 3 or code == "no-live-lease":
+    if exit_code == 3 or code in ("no-live-lease", "task-settled"):
         raise LeaseGone(code, fact, fix, 3, obj)
     if exit_code == 4 or code == "nothing-to-do":
         raise NothingToDo(code, fact, fix, 4, obj)
@@ -268,9 +268,52 @@ def submit(task: str, answer_file: str, model: str = "") -> dict:
     return run_og(["submit", task, answer_file], model=model)
 
 
-def drop(task: str, why: str, model: str = "") -> dict:
-    why = re.sub(r"\s+", " ", why or "").strip()[:200] or "stopped"
-    return run_og(["drop", task, "--why", why], model=model)
+DROP_REASONS = ("needs-tool", "too-big", "ask-unclear", "looks-false", "files-missing", "tried", "no-time",
+                "taken-in-error")
+DROP_REASONS_NEED_LINE = {"needs-tool", "ask-unclear", "looks-false", "tried"}
+
+
+def drop_reason(why: str, reason: str = "") -> tuple:
+    """Map a human-readable drop explanation onto og 2.3.29's structured (reason, line) pair.
+
+    `tried` is the only reason the hub records as a dead end shown to the next holder, so automated drops
+    never use `tried` unless the caller explicitly requests it.
+    """
+    text = re.sub(r"\s+", " ", why or "").strip()[:200]
+    r = (reason or "").strip().lower()
+    if r in DROP_REASONS:
+        code, line = r, text
+    else:
+        head = text.split(":", 1)[0].strip().lower() if ":" in text else text.lower()
+        if head in DROP_REASONS:
+            code = head
+            line = text.split(":", 1)[1].strip() if ":" in text else ""
+        else:
+            low = text.lower()
+            if any(k in low for k in ("lease too short", "lease nearly over", "out_of_time", "out of time")):
+                code = "no-time"
+            elif any(k in low for k in ("no-source", "cannot read", "missing")):
+                code = "files-missing"
+            elif any(k in low for k in ("pins no papers", "tasks only", "unexpected kind")):
+                code = "needs-tool"
+            elif any(k in low for k in ("nothing to record", "states no pair", "no drug or gene", "fewer than two")):
+                code = "looks-false"
+            elif any(k in low for k in ("reader released", "instruct", "patient")):
+                code = "ask-unclear"
+            else:
+                code = "taken-in-error"
+            line = text
+    if code in DROP_REASONS_NEED_LINE and not line:
+        line = code
+    return code, line
+
+
+def drop(task: str, why: str, model: str = "", reason: str = "") -> dict:
+    code, line = drop_reason(why, reason)
+    args = ["drop", task, "--why", code]
+    if line:
+        args.append(line)
+    return run_og(args, model=model)
 
 
 # ---- reading a taken task ------------------------------------------------------------------------------------

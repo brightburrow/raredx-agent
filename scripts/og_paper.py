@@ -59,6 +59,16 @@ def entities(take: dict) -> list:
     return out
 
 
+def impossible_reason(take: dict) -> str:
+    """Zero-token check: non-empty reason when a paper's entity list can form no legal subject-object pair."""
+    ents = entities(take)
+    if len(ents) < 2:
+        return "paper lists fewer than two entities"
+    if all(cid.split(":", 1)[0].upper() in NOT_SUBJECT_PREFIXES for cid, _ in ents):
+        return "paper lists no drug or gene entity that can be a subject"
+    return ""
+
+
 def paper_context(take: dict, source: bytes) -> dict:
     import og_desk
     view = og_desk.task_view(take)
@@ -139,9 +149,16 @@ def build_paper(draft: dict, take: dict, source: bytes, allow_dose: bool = False
         rel, eff = p.get("relation"), p.get("effect")
         if subj and subj == obj:
             problems.append(f"{label}: subject and object are the same id")
-        if subj.split(":", 1)[0].upper() in NOT_SUBJECT_PREFIXES and obj.split(":", 1)[0].upper() not in NOT_SUBJECT_PREFIXES:
-            problems.append(f"{label}: the subject is the drug or gene and the object the disease, process or phenotype; "
-                            f"swap {subj} and {obj}")
+        subj_pre = subj.split(":", 1)[0].upper()
+        obj_pre = obj.split(":", 1)[0].upper()
+        if subj_pre in NOT_SUBJECT_PREFIXES:
+            if obj_pre not in NOT_SUBJECT_PREFIXES:
+                problems.append(f"{label}: the subject is the drug or gene and the object the disease, process or phenotype; "
+                                f"swap {subj} and {obj}")
+            else:
+                problems.append(f"{label}: neither {subj} nor {obj} is a drug or gene; leave this pair out")
+        if rel == "treats" and obj_pre == "HP":
+            problems.append(f"{label}: treats is never used for a phenotype (HP) object")
         if rel in og_claim.NO_NEGATIVE and eff == "negative":
             problems.append(f"{label}: effect negative does not apply to {rel}, which has no direction")
         raw = p.get("spans", p.get("quotes", p.get("quote")))

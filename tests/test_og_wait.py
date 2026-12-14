@@ -127,6 +127,10 @@ class TestSkipGivenBack(unittest.TestCase):
         rows = [{"at": iso(datetime.timedelta(hours=1)), "unit": "a", "action": "released", "reason": "reader found nothing"},
                 {"at": iso(datetime.timedelta(hours=30)), "unit": "b", "action": "released", "reason": "x"},
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "c", "action": "released", "reason": "unexpected kind"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "e", "action": "released", "reason": "reader timeout: 60s"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "f", "action": "released", "reason": "lease too short to read"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "h", "action": "released", "reason": "lease nearly over"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "g", "action": "released", "reason": "stopped from the dashboard (dashboard_stop_now)"},
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "d", "action": "submitted", "reason": "x"}]
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
             f.write("\n".join(json.dumps(r) for r in rows) + "\n")
@@ -139,3 +143,20 @@ class TestSkipGivenBack(unittest.TestCase):
         with mock.patch.object(roc.og_desk, "board", return_value=board), \
              mock.patch.object(roc.helper, "og_take_task", side_effect=lambda k, m, task: {"task": task}) as take:
             self.assertEqual(roc.take_from_board("m", kinds=("paper",), exclude={"a" * 64})["task"], "b" * 64)
+
+    def test_empty_board_nothing_to_do_returns_none(self):
+        import run_og_claims as roc
+        err = roc.og_desk.NothingToDo("nothing-to-do", "empty board", "", 4, {})
+        with mock.patch.object(roc.og_desk, "board", side_effect=err):
+            self.assertIsNone(roc.take_from_board("m", log=lambda *_: None))
+
+    def test_board_cache_avoids_refetching_and_keeps_untried_ids(self):
+        import run_og_claims as roc
+        board = {"tasks": [{"id": c * 64, "kind": "claim", "you": "takeable"} for c in "abcd"]}
+        cache = roc.BoardCache(ttl_s=60.0)
+        with mock.patch.object(roc.og_desk, "board", return_value=board) as bcall, \
+             mock.patch.object(roc.helper, "og_take_task", side_effect=lambda k, m, task: {"task": task}):
+            self.assertEqual(roc.take_from_board("m", kinds=("claim",), board_cache=cache)["task"], "a" * 64)
+            self.assertEqual(roc.take_from_board("m", kinds=("claim",), board_cache=cache)["task"], "b" * 64)
+            self.assertEqual(roc.take_from_board("m", kinds=("claim",), exclude={"c" * 64}, board_cache=cache)["task"], "d" * 64)
+        self.assertEqual(bcall.call_count, 1)

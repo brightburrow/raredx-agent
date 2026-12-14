@@ -372,19 +372,28 @@ def strip_thinking(text: str) -> str:
 def extract_json_object(text: str):
     """The first JSON object in a reply (fenced or bare), for models that answer in text instead of a tool call."""
     t = text or ""
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", t, re.S)
-    candidates = [fence.group(1)] if fence else []
-    start = t.find("{")
-    if start >= 0:
-        candidates.append(t[start:t.rfind("}") + 1])
-    for c in candidates:
-        try:
-            obj = json.loads(c)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
+    dec = json.JSONDecoder()
+
+    def _scan(s: str):
+        pos = 0
+        while True:
+            idx = s.find("{", pos)
+            if idx < 0:
+                return None
+            try:
+                obj, _ = dec.raw_decode(s, idx)
+            except ValueError:
+                pos = idx + 1
+                continue
+            if isinstance(obj, dict):
+                return obj
+            pos = idx + 1
+
+    for m in re.finditer(r"```(?:json)?\s*(.*?)```", t, re.S):
+        obj = _scan(m.group(1))
+        if obj is not None:
             return obj
-    return None
+    return _scan(t)
 
 
 def add_usage(acc: dict, usage: dict, served: str = "") -> dict:

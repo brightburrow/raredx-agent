@@ -7,6 +7,9 @@ state/config.json
 state/run_log.jsonl
 state/eval_archive/
 state/*.json
+state/*.plist
+state/*.lock
+state/og/
 state/stop_requested
 state/dashboard/
 state/bin/

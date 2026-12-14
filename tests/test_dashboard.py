@@ -43,6 +43,16 @@ class TestSummary(unittest.TestCase):
         self.assertEqual(s["tokens"], 1165)
         self.assertEqual(s["by_kind"]["read"], {"units": 2, "submitted": 1, "cost_usd": 0.5, "tokens": 1165})
         self.assertEqual(s["points_sent"], 11)
+        self.assertEqual(s["priced_submitted"], 2)
+        self.assertEqual(s["free_submitted"], 0)
+        # Adding free local Qwen units keeps priced-model average distinct from global average
+        mixed = ROWS + [{"at": "2026-12-13T00:00:00Z", "unit": "U-4", "kind": "claim", "level": "2", "points": 3,
+                         "model": "qwen4-35b-a3b", "action": "submitted", "reason": "stated/causes/positive",
+                         "usage": {"input_tokens": 500, "output_tokens": 100, "total_tokens": 600, "cost_usd": 0.0}}]
+        sm = dashboard.summarize(mixed)
+        self.assertEqual((sm["priced_submitted"], sm["free_submitted"]), (2, 1))
+        self.assertAlmostEqual(sm["cost_per_priced_submitted_usd"], 0.25)
+        self.assertIn("qwen4-35b-a3b", sm["by_model"])
 
     def test_read_run_log_skips_bad_lines(self):
         with tempfile.TemporaryDirectory() as d:
@@ -64,8 +74,14 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_gemini_and_local_backends(self):
         self.assertEqual(dashboard.build_command({"backend": "agy"}, 5)[3:], ["--max-units", "5", "--backend", "agy"])
-        self.assertEqual(dashboard.build_command({"backend": "lmstudio"}, 5)[3:],
-                         ["--max-units", "5", "--backend", "lmstudio"])
+        self.assertEqual(dashboard.build_command({"backend": "agy", "model": "gemini-4-hydrogen", "effort": "medium"}, 5)[3:],
+                         ["--max-units", "5", "--backend", "agy", "--model", "gemini-4-hydrogen", "--effort", "medium"])
+        self.assertEqual(dashboard.build_command({"backend": "lmstudio", "effort": "xhigh", "max_units": 500}, 5)[3:],
+                         ["--max-units", "500", "--backend", "lmstudio", "--effort", "xhigh"])
+        self.assertEqual(dashboard.build_command({"kinds": ["claim", "paper"]}, 5)[3:],
+                         ["--max-units", "5", "--kind", "claim,paper"])
+        self.assertEqual(dashboard.build_command({"kinds": ["claim", "recheck", "paper", "counter"]}, 5)[3:],
+                         ["--max-units", "5"])
         for b in ("agy", "lmstudio", "mtplx"):
             with self.assertRaises(ValueError):
                 dashboard.build_command({"backend": b, "model": "sonnet"}, 5)
@@ -77,8 +93,8 @@ class TestBuildCommand(unittest.TestCase):
         self.assertEqual(cmd[3:], ["--max-units", "5"])
 
     def test_rejects_bad_input(self):
-        for bad in ({"max_units": 0}, {"max_units": 51}, {"max_units": "x"}, {"backend": "gemini; rm"},
-                    {"model": "opus; rm -rf /"}, {"effort": "max"}):
+        for bad in ({"max_units": 0}, {"max_units": 501}, {"max_units": "x"}, {"backend": "gemini; rm"},
+                    {"model": "opus; rm -rf /"}, {"effort": "max"}, {"kinds": ["hunt"]}):
             with self.assertRaises(ValueError, msg=bad):
                 dashboard.build_command(bad, 5)
 

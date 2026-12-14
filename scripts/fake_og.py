@@ -93,9 +93,17 @@ def main(argv):
         if task not in taken or taken[task].get("done"):
             refuse(verb, "no-live-lease", 3, "this account holds no lease on that task")
         if verb == "drop":
-            why = args[args.index("--why") + 1] if "--why" in args else ""
+            reason, line = "", ""
+            if "--why" in args:
+                i = args.index("--why")
+                reason = args[i + 1] if i + 1 < len(args) else ""
+                if i + 2 < len(args) and not args[i + 2].startswith("--"):
+                    line = args[i + 2]
+            rec = {"task": task, "why": line or reason, "model": os.environ.get("OG_MODEL", "")}
+            if line:
+                rec["reason"] = reason
             with open(os.path.join(kit, "dropped.jsonl"), "a", encoding="utf-8") as f:
-                f.write(json.dumps({"task": task, "why": why, "model": os.environ.get("OG_MODEL", "")}) + "\n")
+                f.write(json.dumps(rec) + "\n")
             taken[task]["done"] = "dropped"
             taken[task]["done_at"] = time.time()
             _save(taken_path, taken)

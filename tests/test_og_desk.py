@@ -30,6 +30,10 @@ FAKE_OG = textwrap.dedent('''\
     verb = args[0] if args else ""
     answers = json.load(open(os.path.join(d, "answers.json")))
     a = answers.get(verb, {"exit": 0, "out": {"ok": True, "verb": verb}})
+    if isinstance(a, list):
+        calls = [json.loads(l) for l in open(os.path.join(d, "calls.jsonl"))]
+        seen = sum(1 for c in calls if (c.get("argv") or [""])[0] == verb)
+        a = a[min(seen - 1, len(a) - 1)]
     print("NOTE something on stderr", file=sys.stderr)
     print(json.dumps(a["out"]))
     sys.exit(a["exit"])
@@ -52,6 +56,10 @@ class FakeOg:
 
     def answer(self, verb, out, exit_code=0):
         self.answers[verb] = {"exit": exit_code, "out": out}
+        self._write()
+
+    def sequence(self, verb, items):
+        self.answers[verb] = [{"exit": rc, "out": out} for out, rc in items]
         self._write()
 
     def calls(self):
@@ -98,6 +106,7 @@ class TestRunOg(OgCase):
         cases = [
             (refusal("check", "check-failed", 1), og_desk.CheckFailed),
             (refusal("submit", "no-live-lease", 3), og_desk.LeaseGone),
+            (refusal("submit", "task-settled", 2), og_desk.LeaseGone),
             (refusal("next", "nothing-to-do", 4), og_desk.NothingToDo),
             (refusal("next", "door-unreachable", 5), og_desk.DoorClosed),
             (refusal("next", "rate", 75), og_desk.RetryLater),
@@ -134,10 +143,27 @@ class TestRunOg(OgCase):
             og_desk.next_task()
         self.assertIn("--kind", self.og.calls()[-1]["argv"])
 
-    def test_drop_reason_is_one_line(self):
+    def test_drop_reason_is_structured_and_one_line(self):
         og_desk.drop("a" * 64, "line one\nline two")
         argv = self.og.calls()[-1]["argv"]
-        self.assertEqual(argv[argv.index("--why") + 1], "line one line two")
+        idx = argv.index("--why")
+        self.assertEqual(argv[idx + 1], "taken-in-error")
+        self.assertEqual(argv[idx + 2], "line one line two")
+        cases = [
+            ("lease too short to read", "no-time"),
+            ("cannot read the task: no-source", "files-missing"),
+            ("hunt task: its pack pins no papers", "needs-tool"),
+            ("reader found nothing to record: the source states no pair", "looks-false"),
+            ("reader released: identifiable patient", "ask-unclear"),
+            ("already read by this workspace and given back", "taken-in-error"),
+            ("no-time: custom note", "no-time"),
+        ]
+        for why, want in cases:
+            code, line = og_desk.drop_reason(why)
+            self.assertEqual(code, want, why)
+            self.assertNotEqual(code, "tried")
+            if code in og_desk.DROP_REASONS_NEED_LINE:
+                self.assertTrue(line, why)
 
 
 class TestTakeReading(unittest.TestCase):
@@ -213,6 +239,15 @@ class TestHelperOgCommands(OgCase):
         rc = helper.cmd_og_submit(argparse.Namespace(task=self.task, file="", model="m", reason="", usage_json=""))
         self.assertEqual(rc, 3)
         self.assertEqual(self.log()[-1]["action"], "withdrawn")
+        self.assertFalse(os.path.exists(helper.og_take_path(self.task)))
+
+    def test_task_settled_on_submit_is_withdrawn_and_forgotten(self):
+        self.take()
+        self.og.answer("submit", refusal("submit", "task-settled", 2, "the task has its result"), 2)
+        rc = helper.cmd_og_submit(argparse.Namespace(task=self.task, file="", model="m", reason="", usage_json=""))
+        self.assertEqual(rc, 3)
+        self.assertEqual(self.log()[-1]["action"], "withdrawn")
+        self.assertFalse(os.path.exists(helper.og_take_path(self.task)))
 
     def test_take_a_chosen_task(self):
         self.og.answer("take", {"ok": True, "verb": "take", "task": self.task, "file": "/tmp/answer.json",

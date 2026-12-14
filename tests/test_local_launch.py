@@ -111,6 +111,78 @@ class TestLaunch(unittest.TestCase):
             rc = run_og_claims.main(["--backend", "lmstudio", "--max-units", "1", "--allow-sleep"])
         self.assertEqual(rc, 4)
 
+    def test_sigterm_stops_the_managed_local_server(self):
+        import json
+        import signal
+        import subprocess
+        import time
+        cfg_path = os.path.join(self.td.name, "config.json")
+        ready_path = os.path.join(self.td.name, "entered_run")
+        with open(cfg_path, "w") as f:
+            json.dump({"owner_approved": True, "local_servers": {"lmstudio": {
+                "base_url": self.base,
+                "launch": [sys.executable, self.script, str(self.port), "0"],
+                "launch_wait_s": 20,
+            }}}, f)
+        driver = textwrap.dedent(f"""
+            import sys, time
+            sys.path.insert(0, {os.path.join(ROOT, "scripts")!r})
+            import run_og_claims
+            run_og_claims.WORKSPACE = {self.td.name!r}
+            def slow_run(*a, **kw):
+                open({ready_path!r}, "w").write("ready")
+                time.sleep(60)
+                return 0
+            run_og_claims.run = slow_run
+            sys.exit(run_og_claims.main(["--backend", "lmstudio", "--config", {cfg_path!r}, "--allow-sleep"]))
+        """)
+        proc = subprocess.Popen([sys.executable, "-c", driver], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not os.path.exists(ready_path):
+                if proc.poll() is not None:
+                    out, err = proc.communicate(timeout=2)
+                    self.fail(f"runner exited early ({proc.returncode}): {out!r} {err!r}")
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(ready_path), "runner never entered run()")
+            self.assertTrue(local_llm.server_up(self.base), "managed server was not started")
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=10)
+            self.assertEqual(rc, 128 + signal.SIGTERM)
+            self.assertFalse(local_llm.server_up(self.base), "managed server was left running after SIGTERM")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def test_run_lock_blocks_concurrent_runs_and_detach(self):
+        import io
+        from contextlib import redirect_stderr
+        cfg = {"owner_approved": True, "local_servers": {"lmstudio": {"base_url": self.base}}}
+        with mock.patch.object(run_og_claims, "WORKSPACE", self.td.name), \
+             mock.patch.object(run_og_claims, "load_config", lambda path="": cfg), \
+             mock.patch.object(run_og_claims, "run", side_effect=AssertionError("ran while locked")):
+            lock = run_og_claims.acquire_run_lock()
+            try:
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    rc = run_og_claims.main(["--backend", "lmstudio", "--no-launch", "--allow-sleep"])
+                self.assertEqual(rc, 2)
+                self.assertIn("Another run is already active", err.getvalue())
+                err2 = io.StringIO()
+                with redirect_stderr(err2):
+                    rc2 = run_og_claims.detach(["--backend", "lmstudio"])
+                self.assertEqual(rc2, 2)
+                self.assertIn("Another run is already active", err2.getvalue())
+            finally:
+                lock.release()
+            # After release, acquiring succeeds again
+            lock2 = run_og_claims.acquire_run_lock()
+            lock2.release()
+
 
 if __name__ == "__main__":
     unittest.main()

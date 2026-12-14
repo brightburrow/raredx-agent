@@ -1,9 +1,9 @@
 {
-  "pinned_at": "2026-12-11",
-  "og_min_version": "2.3.14",
-  "og_checked_version": "2.3.16",
-  "og_checked_sha256": "06cda07dd8d9d82db6b6bee347737d3cbbe0256d1785b39a5e779c03e7e6f39b",
-  "rd_doctrine_version": "eacfce0dc588",
+  "pinned_at": "2026-12-13",
+  "og_min_version": "2.3.29",
+  "og_checked_version": "2.3.29",
+  "og_checked_sha256": "8e8e4f36b7a407713816bc06b1f56867108f97140281298f19729e1f8701704d",
+  "rd_doctrine_version": "933d854b396c",
   "rd_cause_url": "https://opengoat.com/c/rd/cause.json",
   "legacy_rare_sh": {
     "rare_sh_version": "rare.sh@5",

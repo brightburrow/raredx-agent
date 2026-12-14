@@ -1,19 +1,19 @@
 # Rare Diseases Map (OpenGoat hub `rd`) — Runbook
 
-A self-contained, model-switch-safe workspace for contributing claim tasks to the Rare Diseases hub on OpenGoat.
+A self-contained, model-switch-safe workspace for contributing `claim`, `recheck`, `paper` and `counter` tasks to the Rare Diseases hub on OpenGoat.
 
 ## Directory Layout
 
 - `AGENTS.md` — always-on workspace rules, loaded by Antigravity and by Claude Code through `CLAUDE.md`.
 - `CLAUDE.md`, `.claude/settings.json`, `.claude/skills/raredx-worker` — Claude Code entry points: imports `AGENTS.md`, permission rules, and the shared skill.
-- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`) and the claim rubric (`references/claim-rubric.md`). `compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
-- `scripts/run_og_claims.py` — the claim runner. Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
+- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`) and the rubrics (`references/claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`). `compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
+- `scripts/run_og_claims.py` — the multi-kind runner (`claim`, `recheck`, `paper`, `counter`; gives `hunt` back). Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`, default `gemini-4-hydrogen` medium), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
 - `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `check-og`, `stats`.
 - `scripts/og_desk.py` — runs `og --json`, maps its exit codes, ends the run on og's stop answers.
-- `scripts/og_claim.py` — the claim answer schema, the prompt view, and the answer builder (quotes to UTF-8 byte offsets, rd rules, dose guard).
-- `scripts/run_raredx_workflow.py` — Antigravity app `run_workflow` script: batches of up to 3 claim tasks per fresh agent on the selected model.
-- `scripts/dashboard.py` + `scripts/dashboard.html` — local page (127.0.0.1 only) to start and stop the runner on any backend and see each task's tokens and cost.
-- `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/` — the offline kit (`run`, `plain`, `score`).
+- `scripts/og_kinds.py`, `scripts/og_claim.py`, `scripts/og_paper.py`, `scripts/og_counter.py` — supported kinds, answer schemas, prompt views, and answer builders (quotes to UTF-8 byte offsets, rd rules, dose guard).
+- `scripts/run_raredx_workflow.py` — Antigravity app `run_workflow` script: batches of up to 3 tasks (`kinds="all"` by default) per fresh agent on the selected model.
+- `scripts/dashboard.py` + `scripts/dashboard.html` — local page (127.0.0.1 only) to start and stop the runner on any backend, kind subset, model and effort, and see each task's tokens and cost.
+- `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/`, `kit/og_kinds/` — the offline kit (`run`, `run --kinds`, `plain`, `score`).
 - `scripts/upstream_pin.json` — the og version and rd rules version a person last checked.
 - `state/config.example.json` — template; copy to `state/config.json` (gitignored).
 - `state/run_log.jsonl`, `state/og/` — local run log and held tasks (gitignored).
@@ -26,7 +26,7 @@ A self-contained, model-switch-safe workspace for contributing claim tasks to th
 3. Pick one:
    - **Headless, fewest tokens:** `python3 scripts/run_og_claims.py --max-units 5` (Claude), `--backend agy` (Gemini), `--backend lmstudio` or `--backend mtplx` (local). Add `--detach` for a long run, so closing the terminal or remote connection does not stop it; `--stop` ends it after the task in hand.
    - **Dashboard:** `python3 scripts/dashboard.py --open`.
-   - **Antigravity app:** select the model, then *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3`, and `pnp_model="gemini-4-neon-medium"`."*
+   - **Antigravity app:** select the model, then *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3`, and `pnp_model="gemini-4-hydrogen-medium"`."*
    - **Interactively, one task at a time:** *"Work 3 claim tasks with the raredx-worker skill."*
 4. Before changing a model, effort or the rubric: `python3 scripts/og_kit.py run --backend <b>` twice, and compare with `docs/RESULTS.md`.
 

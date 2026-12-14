@@ -257,6 +257,9 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(local_llm.strip_thinking("<think>a\nb</think>\nDONE"), "DONE")
         self.assertEqual(local_llm.strip_thinking("reasoning only</think>DONE"), "DONE")
         self.assertEqual(local_llm.extract_json_object('x {"id": "MONDO:1"} y'), {"id": "MONDO:1"})
+        self.assertEqual(local_llm.extract_json_object('note {not json} then {"a": 1} and {"b": 2}'), {"a": 1})
+        self.assertEqual(local_llm.extract_json_object('prose {x}\n```json\n{"stated": "not_stated"}\n```\ntrailing }'),
+                         {"stated": "not_stated"})
         self.assertIsNone(local_llm.extract_json_object("no json here"))
 
     def test_schema_section(self):
