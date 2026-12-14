@@ -530,12 +530,21 @@ def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, s
 
 # ----------------------------------------------------------------------------- starting the server
 
+def _backend_version_key(path: str) -> tuple:
+    """Sort key for LM Studio backend folders: numeric version first (LM Studio unpacks archives with epoch mtime),
+    then mtime as fallback."""
+    parent = os.path.basename(os.path.dirname(path))
+    m = re.search(r"(\d+(?:\.\d+)+)$", parent)
+    ver = tuple(int(x) for x in m.group(1).split(".")) if m else ()
+    return (ver, os.path.getmtime(path), path)
+
+
 def find_lmstudio_llama_server(home: str = "") -> str:
     """The newest llama-server binary bundled with LM Studio (its own llama.cpp engine), or ''."""
     root = os.path.join(home or os.path.expanduser("~"), ".lmstudio", "extensions", "backends")
     found = [p for p in glob.glob(os.path.join(root, "*", "llama-server")) + glob.glob(os.path.join(root, "*", "*", "llama-server"))
              if os.path.isfile(p) and os.access(p, os.X_OK)]
-    return max(found, key=os.path.getmtime) if found else ""
+    return max(found, key=_backend_version_key) if found else ""
 
 
 def launch_argv(settings: dict, home: str = "") -> list:

@@ -676,10 +676,12 @@ def detach_command(rest: list) -> list:
 
 
 def detach_plist(cmd: list, log_path: str, env: dict) -> dict:
-    """A one-shot launchd job: runs once at load, never restarted, gone at logout (it is not in LaunchAgents)."""
+    """A one-shot launchd job: runs once at load, never restarted, gone at logout (it is not in LaunchAgents).
+    Uses ProcessType Standard (not Background) so a runner-started local llama-server is not throttled by macOS
+    PRIO_DARWIN_BG (E-core/disk/Metal throttling)."""
     keep = {k: env[k] for k in ("PATH", "HOME", "USER", "LANG", "OG_HOME", "TMPDIR") if env.get(k)}
     return {"Label": DETACH_LABEL, "ProgramArguments": cmd, "WorkingDirectory": WORKSPACE,
-            "RunAtLoad": True, "KeepAlive": False, "ProcessType": "Background",
+            "RunAtLoad": True, "KeepAlive": False, "ProcessType": "Standard",
             "StandardOutPath": log_path, "StandardErrorPath": log_path, "EnvironmentVariables": keep}
 
 

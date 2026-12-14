@@ -88,14 +88,16 @@ class TestLaunch(unittest.TestCase):
 
     def test_lmstudio_llama_server_is_found(self):
         home = self.td.name
-        old = os.path.join(home, ".lmstudio", "extensions", "backends", "llama.cpp-mac-arm64-2.80.0", "llama-server")
-        new = os.path.join(home, ".lmstudio", "extensions", "backends", "llama.cpp-mac-arm64-2.86.1", "llama-server")
-        for i, p in enumerate((old, new)):
+        old = os.path.join(home, ".lmstudio", "extensions", "backends", "llama.cpp-mac-arm64-2.71.0", "llama-server")
+        mid = os.path.join(home, ".lmstudio", "extensions", "backends", "llama.cpp-mac-arm64-2.86.1", "llama-server")
+        new = os.path.join(home, ".lmstudio", "extensions", "backends", "llama.cpp-mac-arm64-2.100.0", "llama-server")
+        for p in (old, mid, new):
             os.makedirs(os.path.dirname(p))
             with open(p, "w") as f:
                 f.write("#!/bin/sh\n")
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
-            os.utime(p, (1000 + i, 1000 + i))
+            # Identical epoch mtimes, matching how LM Studio unpacks backend archives
+            os.utime(p, (0, 0))
         argv = local_llm.launch_argv({"launch": ["{lmstudio_llama_server}", "-m", "~/m.gguf", "--port", "1235"]}, home)
         self.assertEqual(argv[0], new)
         self.assertEqual(argv[2], os.path.expanduser("~/m.gguf"))
@@ -196,6 +198,7 @@ class TestDetach(unittest.TestCase):
         p = run_og_claims.detach_plist(cmd, "/tmp/x.log", {"PATH": "/usr/bin:/a", "HOME": "/h", "SECRET": "s"})
         self.assertTrue(p["RunAtLoad"])
         self.assertFalse(p["KeepAlive"])
+        self.assertEqual(p["ProcessType"], "Standard")
         self.assertEqual(p["Label"], run_og_claims.DETACH_LABEL)
         self.assertEqual(p["EnvironmentVariables"], {"PATH": "/usr/bin:/a", "HOME": "/h"})
 
