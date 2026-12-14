@@ -234,9 +234,38 @@ def show(task: str, model: str = "") -> dict:
     return run_og(["show", task], model=model, timeout=120)
 
 
-def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10) -> list:
-    """Ids of tasks this account can take now, fewest live holders first. The door has the last word (race-cap).
-    kind is one kind, a tuple of kinds, or empty for any kind."""
+KIND_PRIORITY = {"counter": 0, "claim": 1, "recheck": 2, "paper": 3}
+
+
+def switched_off_kinds(status_answer: dict, hub: str = HUB) -> set:
+    """Return the set of task kinds currently switched off on `hub` according to `og status --json`."""
+    switches = status_answer.get("switches") if isinstance(status_answer, dict) else None
+    off_list = switches.get("off") if isinstance(switches, dict) else None
+    if not isinstance(off_list, list):
+        return set()
+    out = set()
+    for row in off_list:
+        if not isinstance(row, dict) or row.get("switch") != "kinds_off":
+            continue
+        if hub and row.get("cause") and row.get("cause") != hub:
+            continue
+        val = row.get("value")
+        if isinstance(val, list):
+            out.update(str(k).strip().lower() for k in val if str(k).strip())
+        elif isinstance(val, str) and val.strip():
+            out.add(val.strip().lower())
+    return out
+
+
+def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: bool = False) -> list:
+    """Ids of tasks this account can take now. The door has the last word (race-cap).
+    kind is one kind, a tuple of kinds, or empty for any kind.
+
+    Default (priority=False): fewest live holders first, then fewest dead ends.
+    Opt-in (priority=True): prefer uncontested seats (live.leased == 0), clean tasks (dead_ends == 0),
+    higher expected value/yield kinds (counter -> claim -> recheck -> paper), higher price, and fewest
+    seats left so agreed sets close quickly without racing another active reader.
+    """
     kinds = tuple(kind) if isinstance(kind, (list, tuple)) else ((kind,) if kind else ())
     rows = board_answer.get("tasks") if isinstance(board_answer.get("tasks"), list) else []
     ok = []
@@ -247,8 +276,27 @@ def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10) -> list:
         if live.get("full") is True or not TASK_ID_RE.match(str(r.get("id") or "")):
             continue
         held = live.get("holders") if isinstance(live.get("holders"), int) else r.get("holders") or 0
-        ok.append((held, r.get("dead_ends") or 0, r["id"]))
-    return [i for _, _, i in sorted(ok)[:limit]]
+        dead_ends = r.get("dead_ends") or 0
+        if not priority:
+            ok.append((held, dead_ends, r["id"]))
+        else:
+            leased = live.get("leased") if isinstance(live.get("leased"), int) else (r.get("leased") or 0)
+            race = r.get("race") if isinstance(r.get("race"), int) and r.get("race") > 0 else 0
+            seats_left = max(0, race - held) if race else 99
+            contested = 1 if (leased > 0 and (race == 0 or leased >= seats_left)) else 0
+            kind_rank = KIND_PRIORITY.get(str(r.get("kind") or "").lower(), 9)
+            price = float(r.get("price") or 0)
+            ok.append((
+                contested,
+                1 if leased > 0 else 0,
+                1 if dead_ends > 0 else 0,
+                kind_rank,
+                -price,
+                seats_left,
+                dead_ends,
+                r["id"],
+            ))
+    return [row[-1] for row in sorted(ok)[:limit]]
 
 
 def wait(timeout_s: int = 1800, model: str = "", kind: str = "") -> dict:

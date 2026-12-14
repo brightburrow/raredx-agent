@@ -22,10 +22,12 @@ answers (not-listed, paused, cool-down, upgrade-tool, not-signed-in, tier, take-
 """
 
 import argparse
+import concurrent.futures
 import errno
 import json
 import os
 import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -33,6 +35,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 try:
     import fcntl
@@ -42,6 +45,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agy_cli  # noqa: E402
 import claude_cli  # noqa: E402
+import gemini_handoff_cli  # noqa: E402
 import helper  # noqa: E402
 import local_llm  # noqa: E402
 import og_desk  # noqa: E402
@@ -52,10 +56,13 @@ WORKSPACE = REPO_ROOT
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
 RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "claim-rubric.md")
-BACKENDS = ("claude", "agy") + tuple(local_llm.LOCAL_BACKENDS)
+BACKENDS = ("claude", "agy", "gemini-handoff") + tuple(local_llm.LOCAL_BACKENDS)
 DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
 # Gemini: Hydrogen at medium matched or beat Neon low on real hub edge cases at ~43% lower cost (13 Dec 2026).
 DEFAULT_AGY_CLAIM_ROUTE = {"model": "gemini-4-hydrogen", "effort": "medium", "pnp_model": "gemini-4-hydrogen-medium"}
+DEFAULT_HANDOFF_CLAIM_ROUTE = {"model": "gemini-4-hydrogen", "effort": "medium", "mode": "chat",
+                               "pnp_model": "gemini-4-hydrogen-medium"}
+MAX_WORKERS = 16
 RETRY_WAITS_S = (30, 60, 120)
 SUBMIT_RETRY_WAITS_S = (5, 15)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
@@ -225,6 +232,73 @@ class AgyReader:
             shutil.rmtree(self.cwd, ignore_errors=True)
 
 
+class ReaderHalted(Exception):
+    """The reader backend hit a human gate (sign-in/CAPTCHA/confirmation) or rate limit and must stop."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
+
+
+class GeminiHandoffReader:
+    """Optional Gemini Web reader through the local `gemini-handoff` skill (`agy-gemini-handoff` CLI).
+
+    Opens a fresh Gemini tab per task (`--new-tab`) with a private fail-closed `--allowed-root` temp folder,
+    reuses that tab for a repair turn (`first=False`), and closes the previous finished tab so Chrome stays lean.
+    """
+
+    def __init__(self, cli: str, route: dict, rubric: str, timeout_s: float, cwd: str,
+                 port=None, no_launch: bool = False):
+        self.cli = cli
+        self.route = dict(route)
+        self.model = route["model"]
+        self.effort = route.get("effort") or ""
+        self.timeout_s = timeout_s
+        self.cwd = cwd
+        self.port = port
+        self.no_launch = no_launch
+        self.system = READER_NOTE + "\n\n" + rubric
+        self.run_tag = uuid.uuid4().hex[:8]
+        self._seq = 0
+        self._session = ""
+        self._tab_id = ""
+        self._close_port = gemini_handoff_cli.configured_port(port)
+        self.usage = {}
+
+    def _cleanup_tab(self, tab_id: str, session: str) -> None:
+        if tab_id:
+            gemini_handoff_cli.close_tab_safe(self._close_port, tab_id)
+        if session:
+            gemini_handoff_cli.reset_session(self.cli, session, port=self.port)
+
+    def ask(self, prompt: str, first: bool) -> tuple:
+        prev_tab, prev_session = ("", "")
+        if first:
+            prev_tab, prev_session = self._tab_id, self._session
+            self._seq += 1
+            self._session = f"raredx:{self.run_tag}:{self._seq}"
+            self._tab_id = ""
+        text = self.system + "\n\n---\n\n" + prompt if first else prompt
+        status, reply, usage, meta = gemini_handoff_cli.invoke_handoff(
+            self.cli, text, self.cwd, self._session, self.route, self.timeout_s,
+            first=first, port=self.port, no_launch=self.no_launch)
+        new_tab = str(meta.get("tab_id") or "")
+        if new_tab:
+            self._tab_id = new_tab
+        if first and (prev_tab or prev_session) and prev_tab != self._tab_id:
+            self._cleanup_tab(prev_tab, prev_session)
+        self.usage = agy_cli.merge_usage(self.usage, usage) if usage else self.usage
+        return status, reply
+
+    def close(self) -> None:
+        self._cleanup_tab(self._tab_id, self._session)
+        self._tab_id = ""
+        self._session = ""
+        if self.cwd and os.path.isdir(self.cwd):
+            shutil.rmtree(self.cwd, ignore_errors=True)
+
+
 class LocalReader:
     def __init__(self, settings: dict, model: str, effort: str, rubric: str, timeout_s: float):
         self.s, self.model, self.effort, self.timeout_s = settings, model, effort, timeout_s
@@ -274,7 +348,8 @@ def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -
             time.sleep(wait_s)
 
 
-def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take: dict, log=print) -> str:
+def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take: dict, log=print,
+                       skip_switched_off: bool = False, kind: str = "") -> str:
     """Submit a checked answer, retrying briefly on transient door/timeout errors before leaving it held."""
     rc = 0
     for i in range(len(SUBMIT_RETRY_WAITS_S) + 1):
@@ -283,6 +358,15 @@ def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take
             return "submitted"
         if rc == 3:
             return "withdrawn"
+        if rc == 5 and skip_switched_off and kind:
+            try:
+                off = og_desk.switched_off_kinds(og_desk.status(model))
+            except og_desk.OgError:
+                off = set()
+            if kind in off:
+                log(f"  kind {kind!r} was switched off by the hub; dropping held task {task[:12]} and skipping {kind}")
+                drop(task, f"kind {kind} switched off by hub", model, {})
+                return "switched_off"
         if rc not in (5, 75) or i >= len(SUBMIT_RETRY_WAITS_S):
             return "error"
         wait_s = SUBMIT_RETRY_WAITS_S[i]
@@ -293,8 +377,9 @@ def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take
     return "error"
 
 
-def work_one(task: str, reader, model: str, context_bytes: int, log=print) -> str:
-    """Answer one held task. Returns submitted, dropped, withdrawn or error; raises og_desk.StopRun."""
+def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_switched_off: bool = False) -> str:
+    """Answer one held task. Returns submitted, dropped, withdrawn, switched_off, reader_error or error;
+    raises og_desk.StopRun or ReaderHalted."""
     take0 = helper.og_load_take(task)
     kind = og_desk.task_view(take0).get("kind") or ""
     if kind not in og_kinds.SUPPORTED:
@@ -327,6 +412,10 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print) -> st
         reader.timeout_s = min(reader.timeout_s, left) if getattr(reader, "timeout_s", None) else left
         status, reply = reader.ask(prompt if first else repair_prompt(problem), first)
         first = False
+        if status in ("HUMAN_GATE", "RATE_LIMIT"):
+            drop(task, f"reader paused ({status.lower()}): {reply[:120]}", model, reader.usage)
+            log(f"  reader halted ({status.lower()}): {reply[:160]}")
+            raise ReaderHalted(status.lower(), reply)
         if status != "SUCCESS":
             drop(task, f"reader {status.lower()}: {reply[:120]}", model, reader.usage)
             log(f"  reader {status.lower()}: {reply[:160]}")
@@ -367,7 +456,8 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print) -> st
             helper.append_run_log(task, kind, "", 0, model, "error", f"check {e.code}: {e.fact[:100]}", json.dumps(reader.usage))
             return "error"
         reason = og_kinds.reason(kind, answer)
-        return _submit_with_retry(task, model, reason, json.dumps(reader.usage), take, log)
+        return _submit_with_retry(task, model, reason, json.dumps(reader.usage), take, log,
+                                  skip_switched_off=skip_switched_off, kind=kind)
     drop(task, f"no valid answer after one repair: {problem.splitlines()[0][:120] if problem else ''}", model, reader.usage)
     return "dropped"
 
@@ -418,8 +508,38 @@ def claim_route(cfg: dict, backend: str) -> dict:
         if not custom.get("pnp_model"):
             r["pnp_model"] = f"{r['model']}-{r['effort']}" if r.get("effort") else r["model"]
         return r
+    if backend == "gemini-handoff":
+        r = dict(DEFAULT_HANDOFF_CLAIM_ROUTE)
+        custom = routing.get("claim_handoff") or {}
+        r.update(custom)
+        handoff_cfg = cfg.get("gemini_handoff") or {}
+        mode = str(r.get("mode") or handoff_cfg.get("mode") or DEFAULT_HANDOFF_CLAIM_ROUTE["mode"])
+        return gemini_handoff_cli.normalize_route(
+            model=str(r.get("model") or ""),
+            effort=str(r.get("effort") or ""),
+            mode=mode,
+            pnp_model=str(custom.get("pnp_model") or ""),
+        )
     s = local_llm.server_settings(cfg, backend)
     return {"model": s["model"], "effort": s["effort"], "pnp_model": s["pnp_model"]}
+
+
+def preflight_handoff(args, cfg: dict) -> str:
+    """Verify the optional gemini-handoff skill CLI is installed and its isolated Chrome profile is ready."""
+    handoff_cfg = cfg.get("gemini_handoff") or {}
+    explicit = getattr(args, "gemini_handoff_bin", "") or str(handoff_cfg.get("cli") or "")
+    cli = gemini_handoff_cli.find_gemini_handoff(explicit, WORKSPACE)
+    if not cli:
+        raise SystemExit("The optional gemini-handoff skill/CLI was not found (checked --gemini-handoff-bin, "
+                         "AGY_GEMINI_HANDOFF_CLI, PATH, ~/.agents/skills/gemini-handoff/SKILL.md). "
+                         "Install the gemini-handoff skill or use --backend agy. No task was taken.")
+    port = handoff_cfg.get("port")
+    no_launch = bool(getattr(args, "no_launch", False) or handoff_cfg.get("no_launch"))
+    ok, msg, _ = gemini_handoff_cli.doctor(cli, launch=not no_launch, port=port)
+    if not ok:
+        raise SystemExit(f"gemini-handoff preflight failed: {msg}. Complete sign-in/CAPTCHA in isolated Chrome "
+                         "or run `gemini_handoff.py doctor --launch`. No task was taken.")
+    return cli
 
 
 def make_reader(args, cfg: dict, backend: str) -> tuple:
@@ -450,6 +570,31 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
             effort = args.effort or route.get("effort") or ""
         pnp = route["pnp_model"] if not (args.model or args.effort) else (f"{model}-{effort}" if effort else model)
         return AgyReader(agy_bin, model, effort, rubric, timeout_s, reader_dir()), pnp
+    if backend == "gemini-handoff":
+        handoff_cfg = cfg.get("gemini_handoff") or {}
+        explicit = getattr(args, "gemini_handoff_bin", "") or str(handoff_cfg.get("cli") or "")
+        cli = gemini_handoff_cli.find_gemini_handoff(explicit, WORKSPACE)
+        if not cli:
+            raise SystemExit("The optional gemini-handoff skill/CLI was not found (checked --gemini-handoff-bin, "
+                             "AGY_GEMINI_HANDOFF_CLI, PATH, ~/.agents/skills/gemini-handoff/SKILL.md). "
+                             "Install the gemini-handoff skill or use --backend agy. No task was taken.")
+        base_route = claim_route(cfg, "gemini-handoff")
+        mode = getattr(args, "handoff_mode", "") or base_route.get("mode") or gemini_handoff_cli.DEFAULT_MODE
+        custom_pnp = "" if (args.model or args.effort) else base_route.get("pnp_model", "")
+        route = gemini_handoff_cli.normalize_route(
+            model=args.model or base_route["model"],
+            effort=args.effort or ("" if args.model else base_route.get("effort", "")),
+            mode=mode,
+            pnp_model=custom_pnp,
+        )
+        if args.model and not args.effort and not route.get("effort"):
+            route = gemini_handoff_cli.normalize_route(
+                model=route["model"], effort=base_route.get("effort", ""), mode=mode)
+        port = handoff_cfg.get("port")
+        no_launch = bool(getattr(args, "no_launch", False) or handoff_cfg.get("no_launch"))
+        cwd = tempfile.mkdtemp(prefix="raredx-handoff-")
+        os.chmod(cwd, 0o700)
+        return GeminiHandoffReader(cli, route, rubric, timeout_s, cwd, port=port, no_launch=no_launch), route["pnp_model"]
     s = local_llm.server_settings(cfg, backend)
     model = args.model or s["model"] or local_llm.detect_served_model(backend, s["base_url"], local_llm.api_key_for(s))
     pnp = s["pnp_model"] or local_llm.clean_pnp_model(model)
@@ -459,8 +604,8 @@ def make_reader(args, cfg: dict, backend: str) -> tuple:
 BOARD_TAKES = 4
 BOARD_CACHE_TTL_S = 60.0
 # Transient release reasons that should NOT blacklist a task for 24 h (the reader/lease failed, not the task)
-TRANSIENT_DROP_MARKERS = ("unexpected kind", "reader error", "reader timeout", "lease too short",
-                          "lease nearly over", "stopped from the dashboard")
+TRANSIENT_DROP_MARKERS = ("unexpected kind", "reader error", "reader timeout", "reader paused",
+                          "lease too short", "lease nearly over", "stopped from the dashboard", "switched off")
 
 
 def recently_given_back(hours: float = SKIP_HOURS, path: str = "") -> set:
@@ -492,8 +637,9 @@ class BoardCache:
     """Short-lived queue of takeable task ids from `og board` (~8 MB JSON), so prefer_board does not re-fetch
     the whole board on every single task."""
 
-    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S):
+    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S, priority: bool = False):
         self.ttl_s = ttl_s
+        self.priority = priority
         self.fetched_at = 0.0
         self.kinds = ()
         self.queue = []
@@ -504,7 +650,8 @@ class BoardCache:
         self.queue = [i for i in self.queue if i not in exclude]
         if not self.queue or self.kinds != kinds or (now - self.fetched_at) >= self.ttl_s:
             board_data = og_desk.board(pnp_model)
-            self.queue = [i for i in og_desk.takeable(board_data, kinds, 200 + len(exclude)) if i not in exclude]
+            self.queue = [i for i in og_desk.takeable(board_data, kinds, 200 + len(exclude), priority=self.priority)
+                          if i not in exclude]
             self.kinds = kinds
             self.fetched_at = time.monotonic()
         picked = self.queue[:limit]
@@ -512,14 +659,31 @@ class BoardCache:
         return picked
 
 
-def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude=(), board_cache=None):
-    """Take one takeable task of these kinds from og board (fewest holders first), trying at most BOARD_TAKES ids,
-    never one in exclude."""
+_SWITCHED_OFF_KIND_RE = re.compile(r"\bkind\s+([a-z0-9_-]+)\s+(?:is|are)\s+switched off\b", re.I)
+
+
+def _switched_off_from_error(err: og_desk.OgError, pnp_model: str) -> set:
+    found = set()
+    m = _SWITCHED_OFF_KIND_RE.search(getattr(err, "fact", "") or "")
+    if m:
+        found.add(m.group(1).lower())
+    if not found:
+        try:
+            found |= og_desk.switched_off_kinds(og_desk.status(pnp_model))
+        except og_desk.OgError:
+            pass
+    return found
+
+
+def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude=(), board_cache=None,
+                    priority: bool = False, switched_off_out: set = None):
+    """Take one takeable task of these kinds from og board, trying at most BOARD_TAKES ids, never one in exclude."""
     try:
         if board_cache is not None:
             ids = board_cache.next_ids(pnp_model, tuple(kinds), exclude, BOARD_TAKES)
         else:
-            ids = [i for i in og_desk.takeable(og_desk.board(pnp_model), tuple(kinds), BOARD_TAKES + len(exclude))
+            ids = [i for i in og_desk.takeable(og_desk.board(pnp_model), tuple(kinds),
+                                               BOARD_TAKES + len(exclude), priority=priority)
                    if i not in exclude][:BOARD_TAKES]
     except (og_desk.DoorClosed, og_desk.RetryLater, og_desk.Refused, og_desk.NothingToDo) as e:
         log(f"Board: {e.code} ({e.fact[:120]})")
@@ -533,6 +697,14 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude
         except (og_desk.Refused, og_desk.LeaseGone) as e:  # race-cap or settled: try the next one
             log(f"Take {tid[:12]}: {e.code}")
         except (og_desk.DoorClosed, og_desk.RetryLater, og_desk.NothingToDo) as e:
+            if e.code == "switched-off" and switched_off_out is not None:
+                off = _switched_off_from_error(e, pnp_model)
+                if off:
+                    switched_off_out.update(off)
+                    if board_cache is not None:
+                        board_cache.queue = []
+                    log(f"Take {tid[:12]}: switched-off ({', '.join(sorted(off))}); skipping disabled kind(s)")
+                    return None
             log(f"Take {tid[:12]}: {e.code}")
             if board_cache is not None and idx + 1 < len(ids):
                 board_cache.queue = ids[idx + 1:] + board_cache.queue
@@ -541,15 +713,20 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude
 
 
 def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds.SUPPORTED, exclude=(),
-              prefer_board: bool = False, board_cache=None):
+              prefer_board: bool = False, board_cache=None, priority: bool = False, switched_off_out: set = None):
     """A task view, or None when the run should end (nothing to do, or the door stayed closed).
     og next and og wait take one --kind or none: with several kinds they ask for any, and a kind not in kinds is
     given back (helper.og_take_task)."""
     kinds = tuple(kinds)
-    if prefer_board:  # og next keeps offering tasks we gave back: pick from the board, leaving those out
-        view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache)
+    if not kinds:
+        return None
+    if prefer_board:  # opt-in --board-priority or fallback after repeat drops
+        view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache,
+                               priority=priority, switched_off_out=switched_off_out)
         if view is not None:
             return view
+        if switched_off_out:
+            return None
     for i in range(len(RETRY_WAITS_S) + 1):
         try:
             return helper.og_take_task(kinds, pnp_model, level)
@@ -564,11 +741,20 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
                 log("Still nothing to do.")
                 return None
         except (og_desk.DoorClosed, og_desk.RetryLater) as e:
+            if e.code == "switched-off" and switched_off_out is not None:
+                off = _switched_off_from_error(e, pnp_model)
+                if off:
+                    switched_off_out.update(off)
+                    log(f"Next: switched-off ({', '.join(sorted(off))}); skipping disabled kind(s)")
+                    return None
             # og next waits on the door's choice and has run past og's 30 s limit on rd since 9 Dec, while og take
             # answers in seconds: pick from the board instead
-            view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache)
+            view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache,
+                                   priority=priority, switched_off_out=switched_off_out)
             if view is not None:
                 return view
+            if switched_off_out:
+                return None
             if i == len(RETRY_WAITS_S):
                 log(f"The door stayed closed ({e.code}): {e.fact}. Ending the run.")
                 return None
@@ -593,6 +779,16 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout", default="15m", help="Per reader turn")
     ap.add_argument("--claude-bin", default="")
     ap.add_argument("--agy-bin", default="")
+    ap.add_argument("--gemini-handoff-bin", default="",
+                    help="Path to optional agy-gemini-handoff CLI (auto-discovered if the gemini-handoff skill is installed)")
+    ap.add_argument("--handoff-mode", choices=("", "chat", "task"), default="",
+                    help="gemini-handoff backend mode: chat (default) or task")
+    ap.add_argument("--board-priority", action="store_true",
+                    help="Opt-in: pick tasks from og board sorted by uncontested seats and expected value (counter -> claim -> recheck -> paper)")
+    ap.add_argument("--skip-switched-off", action="store_true",
+                    help="Opt-in: drop hub-disabled kinds (kinds_off / switched-off) from active kinds and continue on remaining kinds")
+    ap.add_argument("--workers", type=int, default=1,
+                    help=f"Opt-in: concurrent reader workers sharing the paced og desk queue (default 1, max {MAX_WORKERS})")
     ap.add_argument("--config", default="")
     ap.add_argument("--no-launch", action="store_true",
                     help="Local backends: never start the model server, even when local_servers.<backend>.launch is set")
@@ -623,6 +819,9 @@ def main(argv=None) -> int:
     if bad:
         print(f"This runner does not answer {', '.join(bad)} tasks; it answers {', '.join(og_kinds.SUPPORTED)}.",
               file=sys.stderr)
+        return 2
+    if not (1 <= int(args.workers) <= MAX_WORKERS):
+        print(f"--workers must be between 1 and {MAX_WORKERS}, not {args.workers}.", file=sys.stderr)
         return 2
     if args.detach:
         argv_in = list(sys.argv[1:] if argv is None else argv)
@@ -736,17 +935,51 @@ def keep_awake():
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _filter_switched_off_at_start(kinds: tuple, pnp_model: str, log=print) -> tuple:
+    try:
+        off = og_desk.switched_off_kinds(og_desk.status(pnp_model))
+    except og_desk.OgError:
+        return kinds
+    active = tuple(k for k in kinds if k not in off)
+    dropped = [k for k in kinds if k in off]
+    if dropped:
+        log(f"Skipping hub switched-off kind(s): {', '.join(dropped)}")
+    return active
+
+
 def run(args, cfg: dict, backend: str, max_units) -> int:
+    if backend == "gemini-handoff":
+        preflight_handoff(args, cfg)
     reader, pnp_model = make_reader(args, cfg, backend)
     base_timeout = getattr(reader, "timeout_s", None) or claude_cli.parse_timeout_s(args.timeout)
     kinds = helper.og_kinds_of(getattr(args, "kind", "")) or og_kinds.SUPPORTED
+    board_priority = bool(getattr(args, "board_priority", False))
+    skip_switched_off = bool(getattr(args, "skip_switched_off", False))
+    workers = max(1, min(int(getattr(args, "workers", 1) or 1), MAX_WORKERS))
+    if skip_switched_off:
+        kinds = _filter_switched_off_at_start(kinds, pnp_model)
     cap_label = "until-stop" if max_units is None else str(max_units)
-    print(f"rd runner: backend={backend} model={pnp_model} max_units={cap_label} kinds={','.join(kinds)}")
+    extras = []
+    if board_priority:
+        extras.append("board_priority=on")
+    if skip_switched_off:
+        extras.append("skip_switched_off=on")
+    if workers > 1:
+        extras.append(f"workers={workers}")
+    extra_str = (" " + " ".join(extras)) if extras else ""
+    print(f"rd runner: backend={backend} model={pnp_model} max_units={cap_label} kinds={','.join(kinds)}{extra_str}")
     stop_requested()  # a stop asked for before this run started does not apply to it
+    if not kinds:
+        if hasattr(reader, "close"):
+            reader.close()
+        print("All requested kinds are currently switched off on the hub: ending the run.")
+        print(json.dumps({"done": 0}))
+        return 0
 
     counts = {}
     done = 0
     reader_errors = 0
+    active_kinds = list(kinds)
     try:
         for task in held_tasks():  # tasks a stopped run still holds: finish them first
             if max_units is not None and done >= max_units:
@@ -758,7 +991,14 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
             print(f"[{done + 1}/{cap_label}] Held task {task}")
             reader.usage = {}
             reader.timeout_s = base_timeout
-            r = work_one(task, reader, pnp_model, args.context_bytes)
+            r = work_one(task, reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+            if r == "switched_off":
+                tk = og_desk.task_view(take).get("kind") or ""
+                if tk in active_kinds:
+                    active_kinds.remove(tk)
+                counts["dropped"] = counts.get("dropped", 0) + 1
+                done += 1
+                continue
             counts[r] = counts.get(r, 0) + 1
             done += 1
             if r == "error" and helper.og_load_take(task):
@@ -766,56 +1006,241 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                       "rather than taking another task.", file=sys.stderr)
                 print(json.dumps({"done": done, **counts}))
                 return 5
-        given_back = 0
         skip = recently_given_back()
-        repeats, prefer_board = 0, False
-        board_cache = BoardCache()
-        while max_units is None or done < max_units:
-            if stop_requested():
-                print("Stop requested: ending the run.")
-                break
-            view = take_next(pnp_model, args.level, args.wait_s, kinds=kinds, exclude=skip,
-                             prefer_board=prefer_board, board_cache=board_cache)
-            if view is None:
-                break
-            if view["task"] in skip and not view.get("unexpected_kind"):
-                drop(view["task"], "already read by this workspace and given back", pnp_model, {})
-                repeats += 1
-                prefer_board = True
-                print(f"  og handed out {view['task'][:12]} again, which this workspace already gave back: "
-                      "given back unread; taking from the board from now on")
-                if repeats >= MAX_REPEATS:
-                    print(f"{repeats} tasks in a row were ones already given back: ending the run.", file=sys.stderr)
-                    break
-                continue
-            repeats = 0
-            if view.get("unexpected_kind"):
-                given_back += 1
-                if given_back >= MAX_GIVEN_BACK:
-                    print(f"og handed out {given_back} tasks of other kinds in a row, all given back: ending the run.",
-                          file=sys.stderr)
-                    break
-                continue
+        board_cache = BoardCache(priority=board_priority)
+        if workers == 1:
             given_back = 0
-            print(f"[{done + 1}/{cap_label}] {view['kind'].capitalize()} {view['task']} (price {view['price']})")
-            reader.usage = {}
-            reader.timeout_s = base_timeout
-            r = work_one(view["task"], reader, pnp_model, args.context_bytes)
-            print(f"  -> {r}")
-            if r == "dropped":
-                skip.add(view["task"])
-            counts[r] = counts.get(r, 0) + 1
-            done += 1
-            if r == "error" and helper.og_load_take(view["task"]):
-                print(f"Task {view['task'][:12]} could not be checked or submitted and is still held: ending the run "
-                      "rather than holding two tasks.", file=sys.stderr)
-                print(json.dumps({"done": done, **counts}))
-                return 5
-            reader_errors = reader_errors + 1 if r == "reader_error" else 0
-            if reader_errors >= MAX_READER_ERRORS:
-                print(f"The reader failed {reader_errors} times in a row: ending the run. Check the model backend.", file=sys.stderr)
-                print(json.dumps({"done": done, **counts}))
-                return 4
+            repeats, prefer_board = 0, board_priority
+            while (max_units is None or done < max_units) and active_kinds:
+                if stop_requested():
+                    print("Stop requested: ending the run.")
+                    break
+                off_hit = set() if skip_switched_off else None
+                view = take_next(pnp_model, args.level, args.wait_s, kinds=tuple(active_kinds), exclude=skip,
+                                 prefer_board=prefer_board, board_cache=board_cache, priority=board_priority,
+                                 switched_off_out=off_hit)
+                if off_hit:
+                    active_kinds = [k for k in active_kinds if k not in off_hit]
+                    board_cache.queue = []
+                    if not active_kinds:
+                        print("All requested kinds are switched off on the hub: ending the run.")
+                        break
+                    continue
+                if view is None:
+                    break
+                if view["task"] in skip and not view.get("unexpected_kind"):
+                    drop(view["task"], "already read by this workspace and given back", pnp_model, {})
+                    repeats += 1
+                    prefer_board = True
+                    print(f"  og handed out {view['task'][:12]} again, which this workspace already gave back: "
+                          "given back unread; taking from the board from now on")
+                    if repeats >= MAX_REPEATS:
+                        print(f"{repeats} tasks in a row were ones already given back: ending the run.", file=sys.stderr)
+                        break
+                    continue
+                repeats = 0
+                if view.get("unexpected_kind"):
+                    given_back += 1
+                    if given_back >= MAX_GIVEN_BACK:
+                        print(f"og handed out {given_back} tasks of other kinds in a row, all given back: ending the run.",
+                              file=sys.stderr)
+                        break
+                    continue
+                given_back = 0
+                print(f"[{done + 1}/{cap_label}] {view['kind'].capitalize()} {view['task']} (price {view['price']})")
+                reader.usage = {}
+                reader.timeout_s = base_timeout
+                r = work_one(view["task"], reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+                print(f"  -> {r}")
+                if r == "switched_off":
+                    if view["kind"] in active_kinds:
+                        active_kinds.remove(view["kind"])
+                    board_cache.queue = []
+                    counts["dropped"] = counts.get("dropped", 0) + 1
+                    done += 1
+                    if not active_kinds:
+                        print("All requested kinds are switched off on the hub: ending the run.")
+                        break
+                    continue
+                if r == "dropped":
+                    skip.add(view["task"])
+                counts[r] = counts.get(r, 0) + 1
+                done += 1
+                if r == "error" and helper.og_load_take(view["task"]):
+                    print(f"Task {view['task'][:12]} could not be checked or submitted and is still held: ending the run "
+                          "rather than holding two tasks.", file=sys.stderr)
+                    print(json.dumps({"done": done, **counts}))
+                    return 5
+                reader_errors = reader_errors + 1 if r == "reader_error" else 0
+                if reader_errors >= MAX_READER_ERRORS:
+                    print(f"The reader failed {reader_errors} times in a row: ending the run. Check the model backend.", file=sys.stderr)
+                    print(json.dumps({"done": done, **counts}))
+                    return 4
+        else:
+            # Opt-in parallel worker pool: each worker gets its own isolated reader; desk checkout is serialized
+            state_lock = threading.Lock()
+            stop_event = threading.Event()
+            in_flight = set()
+            shared = {
+                "claimed": done,
+                "done": done,
+                "given_back": 0,
+                "repeats": 0,
+                "prefer_board": board_priority,
+                "reader_errors": 0,
+                "exit_rc": 0,
+            }
+            extra_readers = [reader]
+            try:
+                for _ in range(workers - 1):
+                    w_reader, _ = make_reader(args, cfg, backend)
+                    extra_readers.append(w_reader)
+
+                def _worker_loop(w_idx: int, w_reader) -> None:
+                    tag = f"w{w_idx + 1}"
+                    while not stop_event.is_set():
+                        with state_lock:
+                            if stop_event.is_set():
+                                return
+                            if stop_requested():
+                                print("Stop requested: ending the run.")
+                                stop_event.set()
+                                return
+                            if max_units is not None and shared["claimed"] >= max_units:
+                                return
+                            if not active_kinds:
+                                print("All requested kinds are switched off on the hub: ending the run.")
+                                stop_event.set()
+                                return
+                            off_hit = set() if skip_switched_off else None
+                            try:
+                                view = take_next(
+                                    pnp_model, args.level, args.wait_s,
+                                    kinds=tuple(active_kinds), exclude=skip | in_flight,
+                                    prefer_board=shared["prefer_board"], board_cache=board_cache,
+                                    priority=board_priority, switched_off_out=off_hit,
+                                )
+                            except og_desk.StopRun as e:
+                                print(f"[{tag}] og says stop ({e.code}): {e.fact}", file=sys.stderr)
+                                if e.fix:
+                                    print(f"  og's fix: {e.fix}", file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 3
+                                stop_event.set()
+                                return
+                            except og_desk.OgError as e:
+                                print(f"[{tag}] og refused ({e.code}): {e.fact}. Ending the run.", file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 2
+                                stop_event.set()
+                                return
+                            if off_hit:
+                                active_kinds[:] = [k for k in active_kinds if k not in off_hit]
+                                board_cache.queue = []
+                                if not active_kinds:
+                                    print("All requested kinds are switched off on the hub: ending the run.")
+                                    stop_event.set()
+                                    return
+                                continue
+                            if view is None:
+                                stop_event.set()
+                                return
+                            tid = view["task"]
+                            if (tid in skip or tid in in_flight) and not view.get("unexpected_kind"):
+                                drop(tid, "already read by this workspace and given back", pnp_model, {})
+                                shared["repeats"] += 1
+                                shared["prefer_board"] = True
+                                if shared["repeats"] >= MAX_REPEATS:
+                                    print(f"{shared['repeats']} tasks in a row were ones already given back: ending the run.",
+                                          file=sys.stderr)
+                                    stop_event.set()
+                                    return
+                                continue
+                            shared["repeats"] = 0
+                            if view.get("unexpected_kind"):
+                                shared["given_back"] += 1
+                                if shared["given_back"] >= MAX_GIVEN_BACK:
+                                    print(f"og handed out {shared['given_back']} tasks of other kinds in a row, all given back: ending the run.",
+                                          file=sys.stderr)
+                                    stop_event.set()
+                                    return
+                                continue
+                            shared["given_back"] = 0
+                            in_flight.add(tid)
+                            shared["claimed"] += 1
+                            slot = shared["claimed"]
+                            print(f"[{slot}/{cap_label}] [{tag}] {view['kind'].capitalize()} {tid} (price {view['price']})")
+
+                        w_reader.usage = {}
+                        w_reader.timeout_s = base_timeout
+                        try:
+                            r = work_one(tid, w_reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+                        except ReaderHalted as e:
+                            with state_lock:
+                                in_flight.discard(tid)
+                                print(f"[{tag}] Reader halted ({e.code}): {e.message}", file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 4
+                                stop_event.set()
+                            return
+                        except og_desk.StopRun as e:
+                            with state_lock:
+                                in_flight.discard(tid)
+                                print(f"[{tag}] og says stop ({e.code}): {e.fact}", file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 3
+                                stop_event.set()
+                            return
+                        except og_desk.OgError as e:
+                            with state_lock:
+                                in_flight.discard(tid)
+                                print(f"[{tag}] og refused ({e.code}): {e.fact}", file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 2
+                                stop_event.set()
+                            return
+
+                        with state_lock:
+                            in_flight.discard(tid)
+                            print(f"  [{tag}] {tid[:12]} -> {r}")
+                            if r == "switched_off":
+                                if view["kind"] in active_kinds:
+                                    active_kinds.remove(view["kind"])
+                                board_cache.queue = []
+                                counts["dropped"] = counts.get("dropped", 0) + 1
+                                shared["done"] += 1
+                                if not active_kinds:
+                                    stop_event.set()
+                                continue
+                            if r == "dropped":
+                                skip.add(tid)
+                            counts[r] = counts.get(r, 0) + 1
+                            shared["done"] += 1
+                            if r == "error" and helper.og_load_take(tid):
+                                print(f"[{tag}] Task {tid[:12]} could not be checked or submitted and is still held: ending the run.",
+                                      file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 5
+                                stop_event.set()
+                                return
+                            shared["reader_errors"] = shared["reader_errors"] + 1 if r == "reader_error" else 0
+                            if shared["reader_errors"] >= MAX_READER_ERRORS:
+                                print(f"The reader failed {shared['reader_errors']} times in a row: ending the run. Check the model backend.",
+                                      file=sys.stderr)
+                                shared["exit_rc"] = shared["exit_rc"] or 4
+                                stop_event.set()
+                                return
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                    futs = [pool.submit(_worker_loop, i, rdr) for i, rdr in enumerate(extra_readers)]
+                    for fut in concurrent.futures.as_completed(futs):
+                        fut.result()
+                done = shared["done"]
+                if shared["exit_rc"]:
+                    print(json.dumps({"done": done, **counts}))
+                    return shared["exit_rc"]
+            finally:
+                for extra in extra_readers[1:]:
+                    if hasattr(extra, "close"):
+                        extra.close()
+    except ReaderHalted as e:
+        print(f"Reader halted ({e.code}): {e.message}", file=sys.stderr)
+        print(json.dumps({"done": done, **counts}))
+        return 4
     except og_desk.StopRun as e:
         print(f"og says stop ({e.code}): {e.fact}", file=sys.stderr)
         if e.fix:

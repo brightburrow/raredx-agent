@@ -48,8 +48,9 @@ PAGE_PATH = os.path.join(SCRIPTS_DIR, "dashboard.html")
 KINDS = ("claim", "recheck", "paper", "counter")
 CLAUDE_MODELS = ("sonnet", "opus", "haiku")
 AGY_MODELS = ("gemini-4-hydrogen", "gemini-4-neon")
+HANDOFF_MODELS = ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon")
 MODELS = CLAUDE_MODELS  # kept for backwards compatibility
-BACKENDS = ("claude", "agy", "mtplx", "lmstudio")
+BACKENDS = ("claude", "agy", "gemini-handoff", "mtplx", "lmstudio")
 LOCAL_BACKENDS = ("mtplx", "lmstudio")
 EFFORTS = ("low", "medium", "high", "xhigh")
 MAX_UNITS_CEILING = 500
@@ -312,8 +313,11 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
         elif eff_backend == "agy":
             if model not in AGY_MODELS:
                 raise ValueError("Unknown Gemini model.")
+        elif eff_backend == "gemini-handoff":
+            if model not in HANDOFF_MODELS:
+                raise ValueError("Unknown Gemini model.")
         else:
-            raise ValueError("The model choice is for Claude or Gemini (agy). A local server uses the model it has "
+            raise ValueError("The model choice is for Claude or Gemini (agy / gemini-handoff). A local server uses the model it has "
                              "loaded (local_servers in state/config.json).")
         cmd += ["--model", model]
     effort = (opts.get("effort") or "").strip().lower()

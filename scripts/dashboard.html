@@ -199,6 +199,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
           <option value="">From config</option>
           <option value="claude">Claude</option>
           <option value="agy">Gemini (Antigravity CLI)</option>
+          <option value="gemini-handoff">Gemini Web (handoff skill)</option>
           <option value="mtplx">MTPLX (local)</option>
           <option value="lmstudio">LM Studio (local)</option>
         </select>
@@ -369,10 +370,11 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
 
   // Model choices depend on the backend: Claude models, Gemini (agy) models, or disabled for local servers
   var cfgBackend = "";
-  var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", mtplx: "MTPLX", lmstudio: "LM Studio" };
+  var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", "gemini-handoff": "Gemini Web", mtplx: "MTPLX", lmstudio: "LM Studio" };
   var MODEL_OPTIONS = {
     claude: [["", "Recommended"], ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"]],
     agy: [["", "Recommended"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"]],
+    "gemini-handoff": [["", "Recommended"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-carbon", "Gemini 4 Carbon"]],
   };
   var lastModelBackend = "";
   function syncModel() {
