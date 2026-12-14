@@ -2,6 +2,7 @@
 
 The full write-ups behind the summary in the [README](../README.md#measured-results). Each section is dated and describes the setup it was run with.
 
+- [og claim + kinds kits & real-task replay: Gemini 4 Hydrogen (low/medium) vs Neon (low) (2026-12-13)](#og-claim--kinds-kits--real-task-replay-gemini-4-hydrogen-lowmedium-vs-neon-low-2026-12-13)
 - [og claim kit: Qwen4 xhigh vs Sonnet 5.5 medium (2026-12-10)](#og-claim-kit-qwen4-xhigh-vs-sonnet-55-medium-2026-12-10)
 - [Earlier tests: the retired rare.sh desk (2026-12-03 to 12-07)](#earlier-tests-the-retired-raresh-desk-2026-12-03-to-12-07)
   - [Gemini: measured on live units](#gemini-measured-on-live-units)
@@ -9,6 +10,23 @@ The full write-ups behind the summary in the [README](../README.md#measured-resu
   - [Claude: this workflow vs. plain Sonnet with only join.txt (2026-12-03)](#claude-this-workflow-vs-plain-sonnet-with-only-jointxt-2026-12-03)
   - [READ model test (2026-12-03)](#read-model-test-2026-12-03)
   - [Local model: Qwen4 35B-A3B on LM Studio (2026-12-07)](#local-model-qwen4-35b-a3b-on-lm-studio-2026-12-07)
+
+## og claim + kinds kits & real-task replay: Gemini 4 Hydrogen (low/medium) vs Neon (low) (2026-12-13)
+
+Offline comparison via `og_kit.py run --backend agy` (10 claim tasks, 2 passes each) and `og_kit.py run --kinds --backend agy` (9 recheck, paper and counter tasks, 2 passes each), at commit `37106f4` before expanding the claim fixtures. Est. API USD uses `scripts/benchmark.py` rates (`gemini-4-hydrogen`: $1.50/$7.50 per 1M; `gemini-4-neon`: $3.00/$15.00 per 1M).
+
+| Model & effort | Claim kit (2×10) | Kinds kit (2×9) | Median / max (claims) | Median / max (kinds) | Tokens / 10 claims | Est. API USD / 10 claims |
+|---|---|---|---|---|---:|---:|
+| **Gemini 4 Hydrogen (low)** | 10/10, 10/10 | 9/9, 9/9 | 5.4–5.5 s / 6.7 s | 4.6–5.0 s / 7.5 s | 138.1K (4.6K out) | $0.235 |
+| **Gemini 4 Hydrogen (medium)** | 10/10, 10/10 | 9/9, 9/9 | 6.8–7.6 s / 10.2 s | 5.7–5.8 s / 10.6 s | 143.8K (10.0K out) | $0.276 |
+| **Gemini 4 Neon (low)** | 10/10, 10/10 | 9/9, 9/9 | 8.1–8.6 s / 11.4 s | 7.0–7.1 s / 12.8 s | 133.3K (6.6K out) | $0.479 |
+
+Because both synthetic kits saturated at 100% (38/38 per config, 0 repair turns), all three settings were also replayed offline against 19 archived real `rd` tasks (4 Dec-11 map-step rejections, 5 Dec-11 passed map steps, 4 Dec-13 recheck rejections, and 6 Dec-12 paper tasks):
+
+- **Gemini 4 Hydrogen (low):** 4/5 on known-passed map steps (over-claimed `stated/associated_with/positive` on `aldosterone → GNA11` from *"aldosterone-producing adenoma"*) and answered `stated_differently/positive` on a hedged `iron → WDR45` recheck; 6/6 on real papers; median 5.0 s, $0.467 est. API across 19 tasks.
+- **Gemini 4 Hydrogen (medium):** 5/5 on known-passed map steps, 6/6 on real papers (0 false-positive entity links on `SEA`/`axis`/`calcium`), caught both `calcium` pathway traps, both opening-background `effect: unclear` rechecks, and avoided Qwen4's rejected `stated_differently` on `PGE2 → KRAS` and `iron → WDR45`; median 6.1 s, $0.570 est. API across 19 tasks.
+- **Gemini 4 Neon (low):** 5/5 on known-passed map steps, 6/6 on real papers, agreed with Hydrogen medium on 18/19 tasks (differed only on `PGE2 → KRAS`: `stated_differently` vs. `stated`); median 8.4 s, $0.998 est. API across 19 tasks.
+- **Default change:** `og_routing.claim_agy` / `DEFAULT_AGY_CLAIM_ROUTE` switched from `gemini-4-neon` medium to **`gemini-4-hydrogen` medium** (`gemini-4-hydrogen-medium`).
 
 ## og kinds kit: recheck, paper and counter with Qwen4 (2026-12-12)
 

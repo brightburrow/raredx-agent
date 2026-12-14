@@ -153,6 +153,43 @@ class TestBuildClaim(unittest.TestCase):
         self.assertNotIn("subject", ans)
         self.assertTrue(warnings)
 
+    def test_quotes_alias_and_direction_quote_accepted(self):
+        ans, _ = self.build({
+            "stated": "stated", "relation": "causes", "effect": "positive",
+            "quotes": ["Loss of TSC2 function leads to constitutive activation of MTOR"],
+            "direction": {"value": "gain_of_function", "quote": "constitutive activation of MTOR"},
+        })
+        self.assertEqual(ans["spans"][0]["quote"], "Loss of TSC2 function leads to constitutive activation of MTOR")
+        self.assertEqual(ans["direction"]["span"]["quote"], "constitutive activation of MTOR")
+
+    def test_treats_refused_for_phenotype_object(self):
+        pheno = make_take(tempfile.mkdtemp(), subject="HGNC:3942", obj="HP:0001250")
+        with self.assertRaisesRegex(ValueError, "phenotype"):
+            og_claim.build_claim({"stated": "stated", "relation": "treats", "effect": "positive",
+                                  "spans": ["Rapamycin inhibits MTOR"]}, pheno, SOURCE)
+
+    def test_context_window_preferred_over_unseen_duplicate(self):
+        # "marker phrase" appears once in shown CONTEXT AFTER and once much later outside the shown context
+        far_before = "A" * 100 + " "
+        win_txt = "Central passage text here. "
+        near_after = "Unique marker phrase near passage. "
+        far_after = ("B" * 3000) + " Unique marker phrase far away."
+        src = (far_before + win_txt + near_after + far_after).encode("utf-8")
+        ws = len(far_before.encode())
+        we = ws + len(win_txt.encode())
+        h = hashlib.sha256(src).hexdigest()
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, h), "wb") as f:
+            f.write(src)
+        take = {"task": TASK, "closure_dir": d, "file": "answer.json", "lease": {"until": 4_000_000_000_000},
+                "pack": {"kind": "claim", "price": 3, "level": 2,
+                         "ask": {"plain": "q?", "payload": {"key": "sha256:" + "0" * 64, "source_sha256": "sha256:" + h,
+                                                            "subject": "HGNC:3942", "object": "ORPHA:805",
+                                                            "span": {"start": ws, "end": we}}}}}
+        ans, _ = og_claim.build_claim({"stated": "stated", "relation": "associated_with", "effect": "positive",
+                                       "spans": ["Unique marker phrase"]}, take, src, context_bytes=120)
+        self.assertLess(ans["spans"][0]["start"], we + 120)
+
 
 class TestPromptView(unittest.TestCase):
     def test_framed_passage_and_context(self):
@@ -296,21 +333,73 @@ class TestRoutes(unittest.TestCase):
     def test_claim_routes(self):
         self.assertEqual(run_og_claims.claim_route({}, "claude")["model"], "claude-sonnet-5-5")
         agy = run_og_claims.claim_route({}, "agy")
-        self.assertEqual((agy["model"], agy["effort"], agy["pnp_model"]), ("gemini-4-neon", "medium", "gemini-4-neon-medium"))
-        agy = run_og_claims.claim_route({"og_routing": {"claim_agy": {"model": "gemini-4-hydrogen", "effort": "high"}}}, "agy")
-        self.assertEqual(agy["pnp_model"], "gemini-4-hydrogen-high")
+        self.assertEqual((agy["model"], agy["effort"], agy["pnp_model"]),
+                         ("gemini-4-hydrogen", "medium", "gemini-4-hydrogen-medium"))
+        agy = run_og_claims.claim_route({"og_routing": {"claim_agy": {"model": "gemini-4-neon", "effort": "low"}}}, "agy")
+        self.assertEqual(agy["pnp_model"], "gemini-4-neon-low")
+        # Effort-suffixed model names split cleanly without double-suffixing OG_MODEL
+        agy_suf = run_og_claims.claim_route({"og_routing": {"claim_agy": {"model": "gemini-4-hydrogen-low", "effort": ""}}}, "agy")
+        self.assertEqual((agy_suf["model"], agy_suf["effort"], agy_suf["pnp_model"]),
+                         ("gemini-4-hydrogen", "low", "gemini-4-hydrogen-low"))
         self.assertEqual(run_og_claims.default_backend({"og_backend": "agy"}), "agy")
         self.assertEqual(run_og_claims.default_backend({"cli_backend": "nonsense"}), "claude")
+
+    def test_claude_pnp_model_matches_between_claim_route_and_make_reader(self):
+        saved = run_og_claims.find_claude
+        run_og_claims.find_claude = lambda *a, **k: "/usr/bin/true"
+        try:
+            cfg = {"og_routing": {"claim": {"model": "sonnet", "effort": "high", "pnp_model": "claude-sonnet-5-5-high"}}}
+            route = run_og_claims.claim_route(cfg, "claude")
+            args = argparse.Namespace(model="", effort="", timeout="5m", claude_bin="", agy_bin="")
+            reader, pnp = run_og_claims.make_reader(args, cfg, "claude")
+            reader.close()
+            self.assertEqual(route["pnp_model"], "claude-sonnet-5-5-high")
+            self.assertEqual(pnp, route["pnp_model"])
+            # Explicit --model override replaces configured pnp_model with resolved model id
+            args_over = argparse.Namespace(model="opus", effort="", timeout="5m", claude_bin="", agy_bin="")
+            reader2, pnp2 = run_og_claims.make_reader(args_over, cfg, "claude")
+            reader2.close()
+            self.assertEqual(pnp2, "claude-opus-5-5")
+            # Empty pnp_model falls back cleanly to resolved bare model id
+            route_empty = run_og_claims.claim_route({"og_routing": {"claim": {"model": "sonnet", "pnp_model": ""}}}, "claude")
+            self.assertEqual(route_empty["pnp_model"], "claude-sonnet-5-5")
+        finally:
+            run_og_claims.find_claude = saved
 
 
 class TestAgyReader(unittest.TestCase):
     def test_command_has_no_tool_approval_and_runs_sandboxed(self):
         import agy_cli
-        cmd = agy_cli.build_agy_cmd("agy", "P", "gemini-4-neon", "medium", 300, conv_id="C1")
+        cmd = agy_cli.build_agy_cmd("agy", "P", "gemini-4-hydrogen", "medium", 300, conv_id="C1")
         self.assertIn("--sandbox", cmd)
+        self.assertIn("--disable-slash-commands", cmd)
         self.assertNotIn("--dangerously-skip-permissions", cmd)
         self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "300s")
         self.assertEqual(cmd[cmd.index("--conversation") + 1], "C1")
+        # Effort-suffixed model splits cleanly into --model + --effort
+        cmd2 = agy_cli.build_agy_cmd("agy", "P", "gemini-4-hydrogen-low", "", 60)
+        self.assertEqual(cmd2[cmd2.index("--model") + 1], "gemini-4-hydrogen")
+        self.assertEqual(cmd2[cmd2.index("--effort") + 1], "low")
+
+    def test_usage_fallback_does_not_double_count_thinking(self):
+        import agy_cli
+        u = agy_cli.normalize_agy_usage({"input_tokens": 1000, "output_tokens": 300, "thinking_tokens": 250})
+        self.assertEqual(u["total_tokens"], 1300)
+
+    def test_make_reader_splits_suffixed_agy_model_and_closes_cwd(self):
+        import agy_cli
+        saved = agy_cli.find_agy
+        agy_cli.find_agy = lambda *a, **k: "/usr/bin/true"
+        try:
+            args = argparse.Namespace(model="gemini-4-hydrogen-low", effort="", timeout="5m", claude_bin="", agy_bin="")
+            reader, pnp = run_og_claims.make_reader(args, {}, "agy")
+            self.assertEqual((reader.model, reader.effort, pnp), ("gemini-4-hydrogen", "low", "gemini-4-hydrogen-low"))
+            cwd = reader.cwd
+            self.assertTrue(os.path.isdir(cwd))
+            reader.close()
+            self.assertFalse(os.path.exists(cwd))
+        finally:
+            agy_cli.find_agy = saved
 
     def test_reader_sends_the_rubric_once_and_resumes(self):
         import agy_cli
@@ -326,12 +415,14 @@ class TestAgyReader(unittest.TestCase):
             r = run_og_claims.AgyReader("agy", "gemini-4-neon", "medium", "RUBRIC", 60, d)
             r.ask("TASK ONE", True)
             r.ask("REPAIR", False)
+            r.close()
         finally:
             agy_cli.invoke_agy = saved
         self.assertIn("RUBRIC", calls[0][0])
         self.assertTrue(calls[0][0].rstrip().endswith("TASK ONE"))
         self.assertEqual(calls[1], ("REPAIR", d, "CONV"))
         self.assertFalse(os.path.abspath(d).startswith(os.path.abspath(run_og_claims.WORKSPACE) + os.sep))
+        self.assertFalse(os.path.exists(d))
         self.assertEqual(r.usage["total_tokens"], 30)
 
     def test_invoke_reads_agy_json_and_waiting_is_an_error(self):
@@ -434,7 +525,9 @@ class TestRunner(StateCase):
         r, _ = self.run_one(["RELEASE: the passage describes an identifiable patient"])
         self.assertEqual(r, "dropped")
         argv = self.og.calls()[-1]["argv"]
-        self.assertIn("identifiable patient", argv[argv.index("--why") + 1])
+        idx = argv.index("--why")
+        self.assertEqual(argv[idx + 1], "ask-unclear")
+        self.assertIn("identifiable patient", argv[idx + 2])
 
     def test_reader_down_ends_the_run_after_two_tasks(self):
         cfg = os.path.join(self.state, "config.json")
@@ -510,6 +603,90 @@ class TestRunner(StateCase):
         self.assertEqual(rc, 0, out.getvalue())
         self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "check", "submit"])
         self.assertIn('"submitted": 1', out.getvalue())
+
+    def test_transient_check_error_retries_and_succeeds(self):
+        self.og.sequence("check", [
+            ({"ok": False, "verb": "check", "refused": "door-unreachable", "fact": "blip", "fix": "", "exit": 5}, 5),
+            ({"ok": True, "verb": "check", "verdict": "pass"}, 0),
+        ])
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        saved_waits = run_og_claims.SUBMIT_RETRY_WAITS_S
+        run_og_claims.SUBMIT_RETRY_WAITS_S = (0, 0)
+        try:
+            r, reader = self.run_one([GOOD])
+        finally:
+            run_og_claims.SUBMIT_RETRY_WAITS_S = saved_waits
+        self.assertEqual(r, "submitted")
+        self.assertEqual(len(reader.prompts), 1)
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["check", "check", "submit"])
+
+    def test_transient_submit_error_retries_and_succeeds(self):
+        self.og.sequence("submit", [
+            ({"ok": False, "verb": "submit", "refused": "door-unreachable", "fact": "blip", "fix": "", "exit": 5}, 5),
+            ({"ok": True, "verb": "submit", "stage": "sealed"}, 0),
+        ])
+        saved_waits = run_og_claims.SUBMIT_RETRY_WAITS_S
+        run_og_claims.SUBMIT_RETRY_WAITS_S = (0, 0)
+        try:
+            r, reader = self.run_one([GOOD])
+        finally:
+            run_og_claims.SUBMIT_RETRY_WAITS_S = saved_waits
+        self.assertEqual(r, "submitted")
+        self.assertEqual(len(reader.prompts), 1)
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["check", "submit", "submit"])
+
+    def test_persistent_submit_error_ends_run_without_taking_second_task(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": True, "max_units_per_run": 3}, f)
+        self.og.answer("next", dict(self.take, ok=True, verb="next", cause="rd"))
+        self.og.answer("submit", {"ok": False, "verb": "submit", "refused": "door-unreachable", "fact": "down",
+                                  "fix": "", "exit": 5}, 5)
+        reader = FakeReader([GOOD, GOOD])
+        saved_mr = run_og_claims.make_reader
+        saved_stop = run_og_claims.STOP_FILE
+        saved_waits = run_og_claims.SUBMIT_RETRY_WAITS_S
+        run_og_claims.make_reader = lambda a, c, b: (reader, "claude-sonnet-5-5")
+        run_og_claims.STOP_FILE = os.path.join(self.state, "stop_requested")
+        run_og_claims.SUBMIT_RETRY_WAITS_S = (0, 0)
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = run_og_claims.main(["--config", cfg, "--allow-sleep"])
+        finally:
+            run_og_claims.make_reader = saved_mr
+            run_og_claims.STOP_FILE = saved_stop
+            run_og_claims.SUBMIT_RETRY_WAITS_S = saved_waits
+        self.assertEqual(rc, 5)
+        self.assertEqual([c["argv"][0] for c in self.og.calls()].count("next"), 1)
+        self.assertIn("still held", err.getvalue())
+        self.assertTrue(os.path.exists(helper.og_take_path(TASK)))
+
+    def test_until_stop_runs_past_config_cap_until_nothing_to_do(self):
+        cfg = os.path.join(self.state, "config.json")
+        with open(cfg, "w") as f:
+            json.dump({"owner_approved": True, "max_units_per_run": 1}, f)
+        self.og.sequence("next", [
+            (dict(self.take, ok=True, verb="next", cause="rd"), 0),
+            (dict(self.take, ok=True, verb="next", cause="rd"), 0),
+            ({"ok": False, "verb": "next", "refused": "nothing-to-do", "fact": "empty", "fix": "", "exit": 4}, 4),
+        ])
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        reader = FakeReader([GOOD, GOOD])
+        saved_mr = run_og_claims.make_reader
+        saved_stop = run_og_claims.STOP_FILE
+        run_og_claims.make_reader = lambda a, c, b: (reader, "claude-sonnet-5-5")
+        run_og_claims.STOP_FILE = os.path.join(self.state, "stop_requested")
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = run_og_claims.main(["--config", cfg, "--until-stop", "--allow-sleep"])
+        finally:
+            run_og_claims.make_reader = saved_mr
+            run_og_claims.STOP_FILE = saved_stop
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn('"submitted": 2', out.getvalue())
+        self.assertIn("max_units=until-stop", out.getvalue())
 
 
 class TestFindClaude(unittest.TestCase):

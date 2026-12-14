@@ -45,12 +45,14 @@ RUNNER_NAMES = ("run_og_claims.py", "run_raredx_cli.py")  # the old runner too: 
 HELPER_PY = os.path.join(SCRIPTS_DIR, "helper.py")
 PAGE_PATH = os.path.join(SCRIPTS_DIR, "dashboard.html")
 
-KINDS = ("claim",)
-MODELS = ("sonnet", "opus", "haiku")
+KINDS = ("claim", "recheck", "paper", "counter")
+CLAUDE_MODELS = ("sonnet", "opus", "haiku")
+AGY_MODELS = ("gemini-4-hydrogen", "gemini-4-neon")
+MODELS = CLAUDE_MODELS  # kept for backwards compatibility
 BACKENDS = ("claude", "agy", "mtplx", "lmstudio")
 LOCAL_BACKENDS = ("mtplx", "lmstudio")
-EFFORTS = ("low", "medium", "high")
-MAX_UNITS_CEILING = 50
+EFFORTS = ("low", "medium", "high", "xhigh")
+MAX_UNITS_CEILING = 500
 LOG_CHUNK = 64 * 1024
 
 sys.path.insert(0, SCRIPTS_DIR)
@@ -133,8 +135,11 @@ def summarize(rows: list) -> dict:
     cost = 0.0
     tokens = output = cache_read = 0
     by_kind = {}
+    by_model = {}
     points_sent = 0.0
     submitted_cost = 0.0
+    priced_sub = 0
+    free_sub = 0
     for r in unit_rows(rows):
         a = r["action"] or "unknown"
         counts[a] = counts.get(a, 0) + 1
@@ -147,26 +152,44 @@ def summarize(rows: list) -> dict:
         k["units"] += 1
         k["cost_usd"] += c
         k["tokens"] += r["total_tokens"]
+        m_key = r["model"] or "unknown"
+        m = by_model.setdefault(m_key, {"units": 0, "submitted": 0, "cost_usd": 0.0, "tokens": 0})
+        m["units"] += 1
+        m["cost_usd"] += c
+        m["tokens"] += r["total_tokens"]
         if a == "submitted":
             k["submitted"] += 1
+            m["submitted"] += 1
             submitted_cost += c
             points_sent += _num(r["points"])
+            if (r["cost_usd"] is not None and r["cost_usd"] > 0) or (
+                r["cost_usd"] is None and m_key.startswith("claude-")
+            ):
+                priced_sub += 1
+            else:
+                free_sub += 1
     for k in by_kind.values():
         k["cost_usd"] = round(k["cost_usd"], 4)
+    for m in by_model.values():
+        m["cost_usd"] = round(m["cost_usd"], 4)
     sub = counts.get("submitted", 0)
     return {
         "units": sum(counts.values()),
         "actions": counts,
         "submitted": sub,
+        "priced_submitted": priced_sub,
+        "free_submitted": free_sub,
         "released": counts.get("released", 0),
         "cost_usd": round(cost, 4),
         "cost_per_submitted_usd": round(cost / sub, 4) if sub else None,
+        "cost_per_priced_submitted_usd": round(cost / priced_sub, 4) if priced_sub else None,
         "submitted_cost_usd": round(submitted_cost, 4),
         "tokens": tokens,
         "output_tokens": output,
         "cache_read_tokens": cache_read,
         "points_sent": points_sent,
         "by_kind": by_kind,
+        "by_model": by_model,
     }
 
 
@@ -222,6 +245,7 @@ def external_runner_pids(exclude: set) -> list:
         out = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
+    ws_real = os.path.realpath(WORKSPACE)
     pids = []
     for ln in out.splitlines():
         ln = ln.strip()
@@ -231,8 +255,15 @@ def external_runner_pids(exclude: set) -> list:
         pid, cmd = int(m.group(1)), m.group(2)
         if pid in exclude or pid == os.getpid():
             continue
-        if any(n in cmd for n in RUNNER_NAMES) and "--dry-run" not in cmd:
-            pids.append(pid)
+        if not any(n in cmd for n in RUNNER_NAMES) or "--dry-run" in cmd:
+            continue
+        # If the command names an absolute path to the runner script, only count runners belonging to this workspace
+        path_match = re.search(r"(/[^\s]+/(?:run_og_claims|run_raredx_cli)\.py)", cmd)
+        if path_match:
+            script_ws = os.path.realpath(os.path.dirname(os.path.dirname(path_match.group(1))))
+            if script_ws != ws_real:
+                continue
+        pids.append(pid)
     return pids
 
 
@@ -272,24 +303,43 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
         if backend not in BACKENDS:
             raise ValueError("Unknown backend.")
         cmd += ["--backend", backend]
+    eff_backend = backend or cfg_backend or "claude"
     model = (opts.get("model") or "").strip().lower()
     if model:
-        if model not in MODELS:
-            raise ValueError("Unknown model.")
-        if (backend or cfg_backend or "claude") != "claude":
-            raise ValueError("The model choice is for Claude. Gemini uses og_routing.claim_agy, and a local server "
-                             "the model it has loaded (local_servers in state/config.json).")
+        if eff_backend == "claude":
+            if model not in CLAUDE_MODELS:
+                raise ValueError("Unknown Claude model.")
+        elif eff_backend == "agy":
+            if model not in AGY_MODELS:
+                raise ValueError("Unknown Gemini model.")
+        else:
+            raise ValueError("The model choice is for Claude or Gemini (agy). A local server uses the model it has "
+                             "loaded (local_servers in state/config.json).")
         cmd += ["--model", model]
     effort = (opts.get("effort") or "").strip().lower()
     if effort:
         if effort not in EFFORTS:
             raise ValueError("Unknown effort.")
         cmd += ["--effort", effort]
+    raw_kinds = opts.get("kinds")
+    if raw_kinds:
+        if isinstance(raw_kinds, str):
+            picked = [k.strip().lower() for k in raw_kinds.split(",") if k.strip()]
+        elif isinstance(raw_kinds, list):
+            picked = [str(k).strip().lower() for k in raw_kinds if str(k).strip()]
+        else:
+            raise ValueError("Invalid kinds.")
+        bad = [k for k in picked if k not in KINDS]
+        if bad:
+            raise ValueError(f"Unknown task kind: {', '.join(bad)}.")
+        dedup = [k for k in KINDS if k in picked]
+        if dedup and len(dedup) < len(KINDS):
+            cmd += ["--kind", ",".join(dedup)]
     return cmd
 
 
 class Runner:
-    """At most one run_raredx_cli.py process, started and watched by this dashboard."""
+    """At most one run_og_claims.py process, started and watched by this dashboard."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -640,7 +690,7 @@ def serve(port: int, open_browser: bool) -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Local dashboard for scripts/run_raredx_cli.py (127.0.0.1 only)")
+    ap = argparse.ArgumentParser(description="Local dashboard for scripts/run_og_claims.py (127.0.0.1 only)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="Open the page in the default browser")
     args = ap.parse_args()

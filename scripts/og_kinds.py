@@ -90,14 +90,22 @@ def prompt_view(kind: str, ctx: dict) -> str:
     return og_claim.prompt_view(ctx)
 
 
-def build(kind: str, draft, take: dict, source: bytes, allow_dose: bool = False) -> tuple:
+def impossible_reason(kind: str, take: dict) -> str:
+    """Zero-token check: non-empty reason when a held task can have no legal answer without reading it."""
+    if kind == "paper":
+        return og_paper.impossible_reason(take)
+    return ""
+
+
+def build(kind: str, draft, take: dict, source: bytes, allow_dose: bool = False,
+          context_bytes: int = og_claim.DEFAULT_CONTEXT_BYTES) -> tuple:
     """(answer, warnings); raises ValueError (NothingStated for a paper with no pair)."""
     if kind == "paper":
         return og_paper.build_paper(draft, take, source, allow_dose)
     if kind == "counter":
         return og_counter.build_counter(draft, take, source, allow_dose)
     if kind in ("claim", "recheck"):
-        return og_claim.build_claim(draft, take, source, allow_dose)
+        return og_claim.build_claim(draft, take, source, allow_dose, context_bytes=context_bytes)
     raise ValueError(give_back_reason(kind))
 
 

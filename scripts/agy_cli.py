@@ -13,11 +13,29 @@ Docs: https://antigravity.google/docs/cli/headless
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
-DEFAULT_MODEL = "gemini-4-neon"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_EFFORT = "medium"
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+_EFFORT_SUFFIX_RE = re.compile(r"-(none|low|medium|high|xhigh|max)$", re.IGNORECASE)
+
+
+def split_model_effort(model: str, effort: str = "") -> tuple:
+    """Split an effort-suffixed agy model id (e.g. 'gemini-4-hydrogen-low') into (base_model, effort).
+
+    An explicit effort overrides the suffix; when effort is empty, the suffix supplies it so
+    `--model gemini-4-hydrogen-low` never inherits another effort or double-suffixes OG_MODEL.
+    """
+    m = (model or "").strip()
+    e = (effort or "").strip().lower()
+    hit = _EFFORT_SUFFIX_RE.search(m)
+    if hit:
+        base = m[:hit.start()]
+        return base, (e or hit.group(1).lower())
+    return m, e
 
 
 def find_agy(given: str = "", workspace: str = "") -> str:
@@ -32,10 +50,11 @@ def find_agy(given: str = "", workspace: str = "") -> str:
 
 
 def build_agy_cmd(agy_bin: str, prompt: str, model: str, effort: str, timeout_s: float, conv_id: str = "") -> list:
-    cmd = [agy_bin, "-p", prompt, "--model", model or DEFAULT_MODEL, "--output-format", "json",
-           "--print-timeout", f"{max(1, int(timeout_s))}s", "--sandbox"]
-    if effort:
-        cmd += ["--effort", effort]
+    base_model, eff = split_model_effort(model or DEFAULT_MODEL, effort)
+    cmd = [agy_bin, "-p", prompt, "--model", base_model or DEFAULT_MODEL, "--output-format", "json",
+           "--print-timeout", f"{max(1, int(timeout_s))}s", "--sandbox", "--disable-slash-commands"]
+    if eff:
+        cmd += ["--effort", eff]
     if conv_id:
         cmd += ["--conversation", conv_id]
     return cmd
@@ -52,8 +71,9 @@ def normalize_agy_usage(u: dict) -> dict:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             out[dst] = int(v)
     if "total_tokens" not in out and out:
-        out["total_tokens"] = sum(out.get(k, 0) for k in ("input_tokens", "output_tokens", "thinking_tokens",
-                                                          "cache_read_tokens"))
+        # agy's output_tokens already includes thinking_tokens; only fall back to thinking_tokens when output_tokens is absent
+        out_tok = out.get("output_tokens") or out.get("thinking_tokens") or 0
+        out["total_tokens"] = out.get("input_tokens", 0) + out_tok + out.get("cache_read_tokens", 0)
     return out
 
 

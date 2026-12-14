@@ -193,13 +193,22 @@ def _word_ceil(b: bytes, i: int, hi: int) -> int:
     return k
 
 
+_MISSING_TABLES = set()
+
+
 def id_names(cid: str, limit: int = 6) -> list:
     """Label and synonyms of an id from the pinned tables, when the tables are present (else [])."""
     if not isinstance(cid, str) or ":" not in cid:
         return []
+    prefix = cid.split(":", 1)[0].upper()
+    if prefix in _MISSING_TABLES:
+        return []
     try:
         import helper
-        rows = helper._table(cid.split(":", 1)[0].upper())
+        rows = helper._table(prefix)
+    except FileNotFoundError:
+        _MISSING_TABLES.add(prefix)
+        return []
     except Exception:  # no table for this prefix, or no rare-diseases checkout: names are a convenience only
         return []
     for row in rows:
@@ -213,14 +222,20 @@ def id_names(cid: str, limit: int = 6) -> list:
     return []
 
 
+def context_window_of(take: dict, source: bytes, context_bytes: int = DEFAULT_CONTEXT_BYTES) -> tuple:
+    """(ws, we, cs, ce): passage window and the surrounding context slice shown to the reader."""
+    ws, we = window_of(take, len(source))
+    cs = _word_floor(source, ws - context_bytes, 0) if ws > 0 else 0
+    ce = _word_ceil(source, we + context_bytes, len(source)) if we < len(source) else len(source)
+    return ws, we, cs, ce
+
+
 def claim_context(take: dict, source: bytes, context_bytes: int = DEFAULT_CONTEXT_BYTES) -> dict:
     """What a reader needs: the ask, the ids (with names when the tables know them) and the passage with context."""
     import og_desk
     view = og_desk.task_view(take)
     pl = view["payload"]
-    ws, we = window_of(take, len(source))
-    cs = _word_floor(source, ws - context_bytes, 0) if ws > 0 else 0
-    ce = _word_ceil(source, we + context_bytes, len(source)) if we < len(source) else len(source)
+    ws, we, cs, ce = context_window_of(take, source, context_bytes)
     dec = lambda a, b: source[a:b].decode("utf-8", "replace")
     known = {"key", "claim", "source_sha256", "subject", "object", "span"}  # recheck names the claim by hash
     notes = {k: v for k, v in pl.items() if k not in known and isinstance(v, str) and v.strip()}
@@ -229,7 +244,7 @@ def claim_context(take: dict, source: bytes, context_bytes: int = DEFAULT_CONTEX
         "hub_notes": notes, "lease_until_ms": view["lease_until_ms"],
         "subject": pl.get("subject") or "", "object": pl.get("object") or "",
         "subject_names": id_names(pl.get("subject") or ""), "object_names": id_names(pl.get("object") or ""),
-        "window": [ws, we], "source_len": len(source),
+        "window": [ws, we], "context_window": [cs, ce], "source_len": len(source),
         "before": dec(cs, ws), "passage": dec(ws, we), "after": dec(we, ce),
         "starts_at_beginning": cs == 0, "ends_at_end": ce == len(source),
     }
@@ -273,27 +288,34 @@ def prompt_view(ctx: dict) -> str:
 
 # ---- the answer ----------------------------------------------------------------------------------------------------
 
-def _resolve(source: bytes, window: tuple, item, label: str) -> dict:
-    """A quote (or {quote[, start, end]}) as the source's exact bytes and UTF-8 offsets: in the window first."""
+def _resolve(source: bytes, window: tuple, item, label: str, context_window: tuple = None) -> dict:
+    """A quote (or {quote[, start, end]}) as the source's exact bytes and UTF-8 offsets:
+    passage window first, then the shown context slice (if given), then the whole source."""
     import helper
     if isinstance(item, dict) and isinstance(item.get("start"), int) and isinstance(item.get("end"), int) \
             and isinstance(item.get("quote"), str) and source[item["start"]:item["end"]] == item["quote"].encode("utf-8"):
         return {"start": item["start"], "end": item["end"], "quote": item["quote"]}
     q = item.get("quote") if isinstance(item, dict) else item
-    ws, we = window
-    try:
-        r = helper.resolve_span_item(source[ws:we], q, label=label)
-        return {"start": r["start"] + ws, "end": r["end"] + ws, "quote": r["quote"]}
-    except ValueError as in_window:
+    ranges = [window]
+    if context_window and context_window != window:
+        ranges.append(context_window)
+    if (0, len(source)) not in ranges:
+        ranges.append((0, len(source)))
+    first_ambig = None
+    last_err = None
+    for s, e in ranges:
         try:
-            return helper.resolve_span_item(source, q, label=label)
-        except ValueError as whole:
-            if "not found" in str(in_window):
-                raise whole
-            raise in_window
+            r = helper.resolve_span_item(source[s:e], q, label=label)
+            return {"start": r["start"] + s, "end": r["end"] + s, "quote": r["quote"]}
+        except ValueError as err:
+            last_err = err
+            if "not found" not in str(err) and first_ambig is None:
+                first_ambig = err
+    raise first_ambig or last_err
 
 
-def build_claim(draft: dict, take: dict, source: bytes, allow_dose: bool = False) -> tuple:
+def build_claim(draft: dict, take: dict, source: bytes, allow_dose: bool = False,
+                context_bytes: int = DEFAULT_CONTEXT_BYTES) -> tuple:
     """(answer, warnings) from a quote-only draft. Raises ValueError with every problem found."""
     import helper
     if not isinstance(draft, dict):
@@ -304,32 +326,49 @@ def build_claim(draft: dict, take: dict, source: bytes, allow_dose: bool = False
         if extra in d:
             d.pop(extra)
             warnings.append(f"dropped field {extra!r}: the answer schema has none")
+    # paper and counter rubrics use "quotes"; accept quotes/quote as aliases for spans here too
+    if "spans" not in d:
+        for alias in ("quotes", "quote"):
+            if alias in d:
+                d["spans"] = d.pop(alias)
+                break
+    else:
+        for alias in ("quotes", "quote"):
+            if alias in d:
+                d.pop(alias)
+                warnings.append(f"dropped field {alias!r}: spans was already given")
     stated = d.get("stated")
     if stated == "not_stated":
         for k in ("relation", "effect", "direction", "potency", "spans", "organism", "study", "n_subjects", "study_id"):
             if k in d:
                 d.pop(k)
                 warnings.append(f"not_stated: dropped {k}, which a not_stated answer does not record")
-    window = window_of(take, len(source))
+    ws, we, cs, ce = context_window_of(take, source, context_bytes)
+    window = (ws, we)
+    ctx_win = (cs, ce)
     if isinstance(d.get("spans"), list):
         out = []
         for i, item in enumerate(d["spans"]):
             try:
-                out.append(_resolve(source, window, item, f"spans[{i}]"))
+                out.append(_resolve(source, window, item, f"spans[{i}]", ctx_win))
             except ValueError as e:
                 problems.append(str(e))
         d["spans"] = out
     elif isinstance(d.get("spans"), str):
         try:
-            d["spans"] = [_resolve(source, window, d["spans"], "spans[0]")]
+            d["spans"] = [_resolve(source, window, d["spans"], "spans[0]", ctx_win)]
         except ValueError as e:
             problems.append(str(e))
     di = d.get("direction")
     if isinstance(di, str):
         di = d["direction"] = {"value": di}
+    if isinstance(di, dict):
+        di = d["direction"] = dict(di)
+        if "span" not in di and "quote" in di:
+            di["span"] = di.pop("quote")
     if isinstance(di, dict) and di.get("span") not in (None, "", {}):
         try:
-            di["span"] = _resolve(source, window, di["span"], "direction.span")
+            di["span"] = _resolve(source, window, di["span"], "direction.span", ctx_win)
         except ValueError as e:
             problems.append(str(e))
     elif isinstance(di, dict):
@@ -340,6 +379,9 @@ def build_claim(draft: dict, take: dict, source: bytes, allow_dose: bool = False
     if rel in NO_NEGATIVE and eff == "negative":
         problems.append(f"effect negative does not apply to {rel}, which has no direction")
     subject = str(_payload(take).get("subject") or "")
+    obj = str(_payload(take).get("object") or "")
+    if rel == "treats" and obj.split(":", 1)[0].upper() == "HP":
+        problems.append("treats is never used for a phenotype (HP) object")
     if isinstance(di, dict):
         if rel != "causes" or subject.split(":", 1)[0].upper() not in GENE_PREFIXES:
             problems.append("direction is only for a causes claim whose subject is a gene or protein id (HGNC, UNIPROT, ENSEMBL)")

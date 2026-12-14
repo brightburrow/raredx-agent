@@ -56,6 +56,27 @@ class TestPaperBuilder(unittest.TestCase):
                 with self.assertRaises(ValueError) as e:
                     og_paper.build_paper({"pairs": [p]}, paper_take(), SOURCE)
                 self.assertIn(why, str(e.exception))
+        # Both subject and object in NOT_SUBJECT_PREFIXES must be refused, and treats on HP: refused
+        ents = ENTITIES + [{"id": "HP:0001004", "name": "lymphedema phenotype"}]
+        with self.assertRaisesRegex(ValueError, "neither"):
+            og_paper.build_paper({"pairs": [pair("ORPHA:79383", "associated_with", "HP:0001004")]}, paper_take(ents), SOURCE)
+        with self.assertRaisesRegex(ValueError, "phenotype"):
+            og_paper.build_paper({"pairs": [pair("CHEBI:1", "treats", "HP:0001004")]}, paper_take(ents), SOURCE)
+
+    def test_impossible_paper_detected_zero_token(self):
+        self.assertTrue(og_paper.impossible_reason(paper_take([{"id": "HGNC:8975", "name": "PIK3CA"}])))
+        self.assertTrue(og_paper.impossible_reason(paper_take([
+            {"id": "ORPHA:79383", "name": "lymphedema"}, {"id": "HP:0001004", "name": "edema"}])))
+        self.assertEqual(og_paper.impossible_reason(paper_take(ENTITIES)), "")
+        take = paper_take([{"id": "ORPHA:79383", "name": "lymphedema"}, {"id": "HP:0001004", "name": "edema"}])
+        reader = mock.Mock()
+        reader.usage = {}
+        with mock.patch.object(helper, "og_load_take", return_value=take), \
+                mock.patch.object(run_og_claims, "drop") as dr:
+            res = run_og_claims.work_one(take["task"], reader, "m", 1500, log=lambda *_: None)
+        self.assertEqual(res, "dropped")
+        reader.ask.assert_not_called()
+        self.assertIn("no drug or gene", dr.call_args[0][1])
 
     def test_no_pair_is_nothing_stated(self):
         with self.assertRaises(og_kinds.NothingStated):

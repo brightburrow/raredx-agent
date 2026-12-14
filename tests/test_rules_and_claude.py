@@ -168,6 +168,33 @@ class TestQuoteNormalization(unittest.TestCase):
                                        "U-x", paper_text=paper)
         self.assertEqual(ans["claims"][0]["quotes"][0], "The variant – a deletion – abolished channel activity")
 
+    def test_escaped_html_inline_tags_fold_to_exact_bytes(self):
+        passage = "The MODY-associated &lt;i&gt;KCNK16&lt;/i&gt; L114P mutation increases secretion (p < 0.05).".encode("utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            r = helper.resolve_span_item(passage, "The MODY-associated KCNK16 L114P mutation increases secretion")
+        self.assertEqual(passage[r["start"]:r["end"]].decode("utf-8"), r["quote"])
+        self.assertEqual(r["quote"], "The MODY-associated &lt;i&gt;KCNK16&lt;/i&gt; L114P mutation increases secretion")
+        # Comparisons like p < 0.05 stay intact and are not stripped as tags
+        r2 = helper.resolve_span_item(passage, "increases secretion (p < 0.05)")
+        self.assertEqual(r2["quote"], "increases secretion (p < 0.05)")
+
+    def test_normalized_quote_keeps_exact_byte_offsets_after_invalid_utf8(self):
+        # Lone invalid bytes + truncated multi-byte prefix before an em-dash quote:
+        # naive decode("utf-8", "replace") + encode() would shift offsets by +2 bytes per bad byte
+        raw = b"\x80\xff" + "Rapamycin—MTOR".encode("utf-8") + b"\xfe end"
+        with contextlib.redirect_stderr(io.StringIO()):
+            r = helper.resolve_span_item(raw, "Rapamycin-MTOR")
+        self.assertEqual((r["start"], r["end"]), (2, 2 + len("Rapamycin—MTOR".encode("utf-8"))))
+        self.assertEqual(r["quote"], "Rapamycin—MTOR")
+        self.assertEqual(raw[r["start"]:r["end"]], r["quote"].encode("utf-8"))
+
+        # Truncated leading 2-byte prefix of a 3-byte UTF-8 sequence (mid-character window cut)
+        raw2 = b"\xe2\x80" + "Loss\u2011of\u2011function".encode("utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            r2 = helper.resolve_span_item(raw2, "Loss-of-function")
+        self.assertEqual((r2["start"], r2["end"]), (2, len(raw2)))
+        self.assertEqual(raw2[r2["start"]:r2["end"]], r2["quote"].encode("utf-8"))
+
 
 class TestLinkRule(unittest.TestCase):
     def setUp(self):
@@ -491,8 +518,16 @@ class TestRouting(unittest.TestCase):
         self.assertFalse(cfg["owner_approved"])
         self.assertEqual(run_og_claims.default_backend(cfg), "claude")
         self.assertEqual(run_og_claims.claim_route(cfg, "claude")["model"], "claude-sonnet-5-5")
-        self.assertTrue(run_og_claims.claim_route(cfg, "agy")["model"].startswith("gemini"))
+        self.assertEqual(run_og_claims.claim_route(cfg, "agy")["model"], "gemini-4-hydrogen")
+        self.assertEqual(run_og_claims.claim_route(cfg, "agy")["effort"], "medium")
         self.assertEqual(run_og_claims.claim_route(cfg, "lmstudio")["effort"], "xhigh")
+
+    def test_claude_settings_guards_og_allow_dose_and_path_qualified_og(self):
+        with open(os.path.join(ROOT, ".claude", "settings.json"), encoding="utf-8") as f:
+            perms = json.load(f)["permissions"]
+        self.assertIn("Bash(python3 scripts/helper.py og-build * --allow-dose*)", perms["ask"])
+        for verb in ("next", "take", "wait", "submit", "drop", "say", "msg", "add", "milestone", "report", "papercut"):
+            self.assertIn(f"Bash(*/og {verb}*)", perms["deny"])
 
 
 class TestBenchmarkRates(unittest.TestCase):

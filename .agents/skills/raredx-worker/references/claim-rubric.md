@@ -1,7 +1,6 @@
 # Claim rubric (rd hub version 2, OpenGoat og)
 
-Checked against the rd rules version eacfce0dc588 and the claim answer schema served with it (pending the owner's
-approval, 11 Dec 2026).
+Checked against the rd rules version eacfce0dc588 and the claim answer schema served with it (11 Dec 2026).
 
 A claim task asks: does this one source state that SUBJECT is linked to OBJECT? You get the hub's question, the two
 ids (with names from the pinned tables when known), and the PASSAGE the task points at, with some context around it.
@@ -78,8 +77,9 @@ Which one:
 - `negative`: the text reports the opposite, in words that say so (quote them). Never with `binds` or `modulates`.
 - `null`: tested in this population, and the text says in so many words there was no significant effect (quote
   them). A missing p-value or "not significant" alone is not null.
-- `unclear`: everything else: relapse after response, refractory cases, background statements, subgroup-only
-  results, comparator or combination arms, hypotheses and questions.
+- `unclear`: everything else: relapse after response, refractory cases, opening background statements summarizing
+  prior work (not this study's own finding), subgroup-only results, comparator or combination arms, hypotheses and
+  questions.
 
 ## Optional fields (only when the text gives them)
 
@@ -101,9 +101,10 @@ Which one:
 - A different thing is `not_stated`: another family member or isoform, or a related molecule (asked about
   retinol, the text names retinol-binding protein 4, a protein). A narrower or broader name for the same disease
   is `stated_differently` (see above).
-- A process named after an ion or substance ("calcium signaling", "calcium metabolism") does not name that
-  substance as the drug asked about: `not_stated`. A pathway named after a gene, with no stated action of the gene
-  itself, is `stated_differently` or `not_stated`, never `stated`.
+- A process named after an ion or substance ("calcium signaling", "calcium metabolism") or a disease/tumor named
+  after a hormone or substance ("aldosterone-producing adenoma" when asked whether aldosterone links to a gene
+  mutated in that tumor) does not name that substance as the drug asked about: `not_stated`. A pathway named after
+  a gene, with no stated action of the gene itself, is `stated_differently` or `not_stated`, never `stated`.
 - Background sentences that cite other work ("X has been shown to cause Y [12]") are still statements of the text;
   the effect is `unclear` when the text only reports or hypothesises it.
 - Quotes must be exact. Do not fix spelling, join lines, or drop reference marks inside a quote; quote a shorter

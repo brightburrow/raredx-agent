@@ -48,7 +48,7 @@ cd raredx-agent
 cp state/config.example.json state/config.json     # set "owner_approved": true and "max_units_per_run"
 python3 scripts/helper.py check-og                 # og's version and the rd rules version match scripts/upstream_pin.json
 python3 -m unittest discover -s tests              # offline, sends nothing
-python3 scripts/og_kit.py run                      # offline: 10 practice tasks, fake og, your real reader, scored
+python3 scripts/og_kit.py run                      # offline: 14 practice tasks, fake og, your real reader, scored
 ```
 
 When `check-og` says the rd rules changed, a person reads them (`og doctrine --hub rd`) before the pin in `scripts/upstream_pin.json` is updated.
@@ -70,12 +70,12 @@ python3 scripts/run_og_claims.py --model opus --effort medium      # override fo
 ## Running on Gemini
 
 ```bash
-python3 scripts/run_og_claims.py --backend agy --max-units 5      # gemini-4-neon at medium
+python3 scripts/run_og_claims.py --backend agy --max-units 5      # gemini-4-hydrogen at medium
 ```
 
-- **Headless (fewest tokens):** the reader is one `agy -p` turn per task ([Antigravity CLI](https://antigravity.google/docs/cli/headless)), run in an empty folder outside the repo, with `--sandbox` and without tool approvals, so it can only answer in text. agy has no system-prompt flag, so the rubric leads the first prompt; a repair turn resumes the same conversation. Install agy and sign in first; it must be on `PATH` or at `state/bin/agy`.
-- The default is Gemini 4 Neon at medium (`og_routing.claim_agy`; OG_MODEL `gemini-4-neon-medium`). On the practice tasks it scored 10/10 (one run) at about 14 s and 14K tokens a task: more tokens than Claude, because agy has no system-prompt flag, so the rubric is sent with every task.
-- **Inside the Antigravity app:** open `raredx-agent` as a project, select the model, and ask *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3` and `pnp_model="gemini-4-neon-medium"`."* Each batch goes to a fresh agent on the selected model, which works up to 3 tasks through `helper.py og-get / og-show / og-build --check / og-submit`. The workflow cannot read the model selector, so `pnp_model` must match it.
+- **Headless (fewest tokens):** the reader is one `agy -p` turn per task ([Antigravity CLI](https://antigravity.google/docs/cli/headless)), run in an empty folder outside the repo, with `--sandbox` and `--disable-slash-commands`, and without tool approvals, so it can only answer in text. agy has no system-prompt flag, so the rubric leads the first prompt; a repair turn resumes the same conversation. Install agy and sign in first; it must be on `PATH` or at `state/bin/agy`.
+- The default is Gemini 4 Hydrogen at medium (`og_routing.claim_agy`; OG_MODEL `gemini-4-hydrogen-medium`). On both practice kits it scored 10/10 twice (claims) and 9/9 twice (kinds) at about 6–7 s and 14K tokens a task, and on 19 real archived `rd` tasks it matched or beat Neon low at ~43% lower API-equivalent cost (~2× faster than Neon medium). You can override with `--model gemini-4-hydrogen --effort low` (or `--model gemini-4-neon-low`).
+- **Inside the Antigravity app:** open `raredx-agent` as a project, select the model, and ask *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3` and `pnp_model="gemini-4-hydrogen-medium"`."* Each batch goes to a fresh agent on the selected model, which works up to 3 tasks (`claim`, `recheck`, `paper`, `counter`; pass `kinds` to narrow) through `helper.py og-get / og-show / og-build --check / og-submit`. The workflow cannot read the model selector, so `pnp_model` must match it.
 - **Network rules** (Terminal Sandbox on): allow `opengoat.com` (og) and `github.com` (og's signed updates).
 - **Avoid** `xhigh`/`Extra` effort on these short passages, and Antigravity's `Orchestrator` mode.
 
@@ -116,7 +116,7 @@ python3 scripts/dashboard.py --open        # http://127.0.0.1:8765
 
 A small local page to start and stop the claim runner, follow its log, and see every task in `state/run_log.jsonl` with its tokens and cost. Standard library only.
 
-- **Start** picks the number of tasks, the backend (Claude, Gemini through agy, LM Studio, MTPLX; default from `og_backend` in the config), and for Claude a model and effort. It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner is going, including one started from a terminal.
+- **Start** picks the number of tasks (up to 500), the task kinds (`claim`, `recheck`, `paper`, `counter`), the backend (Claude, Gemini through agy, LM Studio, MTPLX; default from `og_backend` in the config), model (for Claude or Gemini), and effort (`low`, `medium`, `high`, `xhigh`). It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner in this workspace is going, including one started from a terminal.
 - **Stop after this task** writes `state/stop_requested`. **Stop now** ends the runner, then gives back any held task through the paced `helper.py og-drop`.
 - **Cost** is Claude Code's own figure at API list prices; local tasks show $0. On a subscription it shows how fast a run uses the plan's limits.
 - It listens on 127.0.0.1 only and refuses other Host and Origin headers.
@@ -143,12 +143,15 @@ og points                                  # your standing (og leaderboard: publ
 
 Short version below; the full write-ups, tables and limits are in [docs/RESULTS.md](docs/RESULTS.md).
 
-**Current workflow (hub version 2, og claim tasks), offline kit, 10 Dec 2026:**
+**Current workflow (hub version 2, og claim tasks), offline kit, 10–13 Dec 2026:**
 
 | Reader | Score (10 tasks) | Median / max per task | Cost for 10 tasks |
 |---|---|---|---|
 | Sonnet 5.5 medium, current reader (#16, 2 runs) | 10/10 both | 5 s / 6 s | $0.045–0.08 (39K tokens) |
-| Gemini 4 Neon medium via agy (#18, 1 run) | 10/10 | 14 s / 19 s | 137K tokens (subscription, no $ figure) |
+| Gemini 4 Hydrogen medium via agy (2 runs, default) | 10/10 both | 7 s / 10 s | 144K tokens (~$0.28 est. API) |
+| Gemini 4 Hydrogen low via agy (2 runs) | 10/10 both | 5.5 s / 6.7 s | 138K tokens (~$0.23 est. API; regressed on real tasks) |
+| Gemini 4 Neon low via agy (2 runs) | 10/10 both | 8.4 s / 11.4 s | 133K tokens (~$0.48 est. API) |
+| Gemini 4 Neon medium via agy (#18, 1 run) | 10/10 | 14 s / 19 s | 137K tokens (~$0.57 est. API) |
 | Qwen4 35B-A3B, LM Studio, `xhigh` (#18, 1 run) | 10/10 | 15 s / 36 s | $0 (28K tokens) |
 | Sonnet 5.5 medium, before #16 (4 runs) | 8–9/10 | 7 s / 9 s | $0.22–0.58 (405K tokens) |
 | Plain Sonnet 5.5 medium agent, no workflow (2 runs) | 9.5/10 both | ~12 s | $0.48–0.49 (1.4–2.5M tokens) |
@@ -176,7 +179,7 @@ All Claude and local-model tests were offline fixtures, not live tasks: treat th
 
 ## Measuring your own runs
 
-- `python3 scripts/og_kit.py run [--backend claude|agy|lmstudio|mtplx]`: the real runner against `scripts/fake_og.py` on 10 hand-made tasks (`kit/og_claims/fixtures.json`), scored against gold answers, with time per task and token use. Nothing goes to opengoat.com.
+- `python3 scripts/og_kit.py run [--backend claude|agy|lmstudio|mtplx]`: the real runner against `scripts/fake_og.py` on 14 hand-made tasks (`kit/og_claims/fixtures.json`), scored against gold answers, with time per task and token use. Nothing goes to opengoat.com.
 - `python3 scripts/og_kit.py plain --doctrine rules.md`: the same tasks done by one plain Claude agent given only the rd rules, the claim schema and og (`og doctrine --hub rd > rules.md`). This is the baseline in the results above.
 - `python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label live`: cost-weighted token units for live runs (`WTU = uncached_input + 0.05 * cache_read + 5.0 * output`).
 
