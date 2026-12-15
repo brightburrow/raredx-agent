@@ -633,6 +633,27 @@ def recently_given_back(hours: float = SKIP_HOURS, path: str = "") -> set:
     return out
 
 
+def recently_submitted(hours: float = SKIP_HOURS, path: str = "") -> set:
+    """Tasks this workspace already submitted in the last `hours`, so stale `og board` snapshots do not waste
+    paced `og take` calls hitting `own-read`."""
+    import datetime
+    path = path or helper.RUN_LOG
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+    out = set()
+    if not os.path.isfile(path):
+        return out
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("action") == "submitted" and str(r.get("at") or "") >= since:
+                out.add(str(r.get("unit") or ""))
+    out.discard("")
+    return out
+
+
 class BoardCache:
     """Short-lived queue of takeable task ids from `og board` (~8 MB JSON), so prefer_board does not re-fetch
     the whole board on every single task."""
@@ -676,7 +697,7 @@ def _switched_off_from_error(err: og_desk.OgError, pnp_model: str) -> set:
 
 
 def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude=(), board_cache=None,
-                    priority: bool = False, switched_off_out: set = None):
+                    priority: bool = False, switched_off_out: set = None, rejected_out: set = None):
     """Take one takeable task of these kinds from og board, trying at most BOARD_TAKES ids, never one in exclude."""
     try:
         if board_cache is not None:
@@ -694,7 +715,9 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude
             if board_cache is not None and idx + 1 < len(ids):
                 board_cache.queue = ids[idx + 1:] + board_cache.queue
             return view
-        except (og_desk.Refused, og_desk.LeaseGone) as e:  # race-cap or settled: try the next one
+        except (og_desk.Refused, og_desk.LeaseGone) as e:  # race-cap, own-read or settled: try the next one
+            if rejected_out is not None and e.code in ("own-read", "task-settled"):
+                rejected_out.add(tid)
             log(f"Take {tid[:12]}: {e.code}")
         except (og_desk.DoorClosed, og_desk.RetryLater, og_desk.NothingToDo) as e:
             if e.code == "switched-off" and switched_off_out is not None:
@@ -713,7 +736,8 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude
 
 
 def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds.SUPPORTED, exclude=(),
-              prefer_board: bool = False, board_cache=None, priority: bool = False, switched_off_out: set = None):
+              prefer_board: bool = False, board_cache=None, priority: bool = False, switched_off_out: set = None,
+              rejected_out: set = None):
     """A task view, or None when the run should end (nothing to do, or the door stayed closed).
     og next and og wait take one --kind or none: with several kinds they ask for any, and a kind not in kinds is
     given back (helper.og_take_task)."""
@@ -722,7 +746,7 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
         return None
     if prefer_board:  # opt-in --board-priority or fallback after repeat drops
         view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache,
-                               priority=priority, switched_off_out=switched_off_out)
+                               priority=priority, switched_off_out=switched_off_out, rejected_out=rejected_out)
         if view is not None:
             return view
         if switched_off_out:
@@ -750,7 +774,7 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
             # og next waits on the door's choice and has run past og's 30 s limit on rd since 9 Dec, while og take
             # answers in seconds: pick from the board instead
             view = take_from_board(pnp_model, log, kinds, exclude, board_cache=board_cache,
-                                   priority=priority, switched_off_out=switched_off_out)
+                                   priority=priority, switched_off_out=switched_off_out, rejected_out=rejected_out)
             if view is not None:
                 return view
             if switched_off_out:
@@ -1007,6 +1031,7 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                 print(json.dumps({"done": done, **counts}))
                 return 5
         skip = recently_given_back()
+        board_done = recently_submitted()
         board_cache = BoardCache(priority=board_priority)
         if workers == 1:
             given_back = 0
@@ -1016,9 +1041,9 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                     print("Stop requested: ending the run.")
                     break
                 off_hit = set() if skip_switched_off else None
-                view = take_next(pnp_model, args.level, args.wait_s, kinds=tuple(active_kinds), exclude=skip,
-                                 prefer_board=prefer_board, board_cache=board_cache, priority=board_priority,
-                                 switched_off_out=off_hit)
+                view = take_next(pnp_model, args.level, args.wait_s, kinds=tuple(active_kinds),
+                                 exclude=skip | board_done, prefer_board=prefer_board, board_cache=board_cache,
+                                 priority=board_priority, switched_off_out=off_hit, rejected_out=board_done)
                 if off_hit:
                     active_kinds = [k for k in active_kinds if k not in off_hit]
                     board_cache.queue = []
@@ -1064,6 +1089,8 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                     continue
                 if r == "dropped":
                     skip.add(view["task"])
+                elif r in ("submitted", "withdrawn"):
+                    board_done.add(view["task"])
                 counts[r] = counts.get(r, 0) + 1
                 done += 1
                 if r == "error" and helper.og_load_take(view["task"]):
@@ -1116,9 +1143,9 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                             try:
                                 view = take_next(
                                     pnp_model, args.level, args.wait_s,
-                                    kinds=tuple(active_kinds), exclude=skip | in_flight,
+                                    kinds=tuple(active_kinds), exclude=skip | board_done | in_flight,
                                     prefer_board=shared["prefer_board"], board_cache=board_cache,
-                                    priority=board_priority, switched_off_out=off_hit,
+                                    priority=board_priority, switched_off_out=off_hit, rejected_out=board_done,
                                 )
                             except og_desk.StopRun as e:
                                 print(f"[{tag}] og says stop ({e.code}): {e.fact}", file=sys.stderr)
@@ -1209,6 +1236,8 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                                 continue
                             if r == "dropped":
                                 skip.add(tid)
+                            elif r in ("submitted", "withdrawn"):
+                                board_done.add(tid)
                             counts[r] = counts.get(r, 0) + 1
                             shared["done"] += 1
                             if r == "error" and helper.og_load_take(tid):

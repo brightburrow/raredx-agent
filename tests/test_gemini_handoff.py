@@ -176,6 +176,36 @@ class TestBoardPriorityAndSwitchedOff(unittest.TestCase):
         ]}}
         self.assertEqual(og_desk.switched_off_kinds(st, hub="rd"), {"paper"})
 
+    def test_recently_submitted_and_own_read_recorded_to_avoid_stale_board_retries(self):
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        iso = lambda h: (now - datetime.timedelta(hours=h)).isoformat().replace("+00:00", "Z")
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write(json.dumps({"at": iso(1), "unit": "a" * 64, "action": "submitted"}) + "\n")
+            f.write(json.dumps({"at": iso(30), "unit": "b" * 64, "action": "submitted"}) + "\n")
+            f.write(json.dumps({"at": iso(1), "unit": "c" * 64, "action": "released"}) + "\n")
+            log_p = f.name
+        try:
+            self.assertEqual(roc.recently_submitted(24, log_p), {"a" * 64})
+        finally:
+            os.unlink(log_p)
+        board = {"tasks": [
+            {"id": "1" * 64, "kind": "recheck", "you": "takeable"},
+            {"id": "2" * 64, "kind": "recheck", "you": "takeable"},
+        ]}
+        rejected = set()
+
+        def fake_take(kinds, model, task=""):
+            if task == "1" * 64:
+                raise og_desk.Refused("own-read", "already read", "", 2, {})
+            return {"task": task, "kind": "recheck", "price": 3}
+
+        with mock.patch.object(roc.og_desk, "board", return_value=board), \
+             mock.patch.object(roc.helper, "og_take_task", side_effect=fake_take):
+            view = roc.take_from_board("m", log=lambda *_: None, kinds=("recheck",), rejected_out=rejected)
+        self.assertEqual(view["task"], "2" * 64)
+        self.assertEqual(rejected, {"1" * 64})
+
 
 class TestOptInRunnerModes(StateCase):
     def test_human_gate_drops_task_and_halts_run_immediately(self):
