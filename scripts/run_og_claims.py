@@ -63,8 +63,8 @@ DEFAULT_AGY_CLAIM_ROUTE = {"model": "gemini-4-hydrogen", "effort": "medium", "pn
 DEFAULT_HANDOFF_CLAIM_ROUTE = {"model": "gemini-4-hydrogen", "effort": "medium", "mode": "chat",
                                "pnp_model": "gemini-4-hydrogen-medium"}
 MAX_WORKERS = 16
-RETRY_WAITS_S = (30, 60, 120)
-SUBMIT_RETRY_WAITS_S = (5, 15)
+RETRY_WAITS_S = (30, 60, 120, 240, 300)
+SUBMIT_RETRY_WAITS_S = (5, 15, 30, 60, 90, 120, 120, 120)
 MAX_READER_ERRORS = 2  # in a row: the reader is down (not signed in, server gone), so stop instead of dropping every task
 MIN_LEASE_S = 60
 MAX_GIVEN_BACK = 3  # tasks of another kind given back in a row: og is not finding kinds we answer, so stop taking
@@ -332,8 +332,18 @@ def drop(task: str, why: str, model: str, usage: dict) -> None:
     helper.cmd_og_drop(_ns(task=task, why=why[:200].replace("\n", " "), model=model, usage_json=json.dumps(usage or {})))
 
 
+def _next_lease_wait(take: dict, configured_s: int, reserve_s: int):
+    """Next retry sleep bounded by remaining lease, or None when too little lease remains for another attempt."""
+    left = og_desk.lease_seconds_left(take)
+    if left <= reserve_s:
+        return None
+    if configured_s <= 0:
+        return 0
+    return min(configured_s, max(1, int(left) - reserve_s))
+
+
 def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -> None:
-    """Run og check, retrying briefly on transient door errors while enough lease remains."""
+    """Run og check, retrying on transient door errors while enough lease remains."""
     for i in range(len(SUBMIT_RETRY_WAITS_S) + 1):
         try:
             og_desk.check(task, path, model)
@@ -341,8 +351,8 @@ def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -
         except (og_desk.DoorClosed, og_desk.RetryLater) as e:
             if i >= len(SUBMIT_RETRY_WAITS_S):
                 raise
-            wait_s = SUBMIT_RETRY_WAITS_S[i]
-            if og_desk.lease_seconds_left(take) <= wait_s + 15:
+            wait_s = _next_lease_wait(take, SUBMIT_RETRY_WAITS_S[i], reserve_s=15)
+            if wait_s is None:
                 raise
             log(f"  og check transient failure ({e.code}); retrying in {wait_s} s")
             time.sleep(wait_s)
@@ -350,7 +360,7 @@ def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -
 
 def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take: dict, log=print,
                        skip_switched_off: bool = False, kind: str = "") -> str:
-    """Submit a checked answer, retrying briefly on transient door/timeout errors before leaving it held."""
+    """Submit a checked answer, retrying on transient door/timeout errors while enough lease remains."""
     rc = 0
     for i in range(len(SUBMIT_RETRY_WAITS_S) + 1):
         rc = helper.cmd_og_submit(_ns(task=task, file="", model=model, reason=reason, usage_json=usage_json))
@@ -369,8 +379,8 @@ def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take
                 return "switched_off"
         if rc not in (5, 75) or i >= len(SUBMIT_RETRY_WAITS_S):
             return "error"
-        wait_s = SUBMIT_RETRY_WAITS_S[i]
-        if og_desk.lease_seconds_left(take) <= wait_s + 10:
+        wait_s = _next_lease_wait(take, SUBMIT_RETRY_WAITS_S[i], reserve_s=10)
+        if wait_s is None:
             return "error"
         log(f"  og submit transient failure (exit {rc}); retrying in {wait_s} s")
         time.sleep(wait_s)
@@ -782,6 +792,9 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
             if i == len(RETRY_WAITS_S):
                 log(f"The door stayed closed ({e.code}): {e.fact}. Ending the run.")
                 return None
+            if os.path.isfile(STOP_FILE):
+                log("Stop requested during door retry; ending the run.")
+                return None
             log(f"Door: {e.code} ({e.fact[:120]}); trying again in {RETRY_WAITS_S[i]} s")
             time.sleep(RETRY_WAITS_S[i])
     return None
@@ -1171,7 +1184,17 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                                 stop_event.set()
                                 return
                             tid = view["task"]
-                            if (tid in skip or tid in in_flight) and not view.get("unexpected_kind"):
+                            if tid in in_flight and not view.get("unexpected_kind"):
+                                # Another worker owns this task's lease and state/og files: never drop/forget it.
+                                shared["repeats"] += 1
+                                shared["prefer_board"] = True
+                                if shared["repeats"] >= MAX_REPEATS:
+                                    print(f"{shared['repeats']} tasks in a row were already in flight or given back: ending the run.",
+                                          file=sys.stderr)
+                                    stop_event.set()
+                                    return
+                                continue
+                            if tid in skip and not view.get("unexpected_kind"):
                                 drop(tid, "already read by this workspace and given back", pnp_model, {})
                                 shared["repeats"] += 1
                                 shared["prefer_board"] = True

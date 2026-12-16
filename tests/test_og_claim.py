@@ -688,6 +688,38 @@ class TestRunner(StateCase):
         self.assertIn('"submitted": 2', out.getvalue())
         self.assertIn("max_units=until-stop", out.getvalue())
 
+    def test_next_lease_wait_clamps_to_remaining_lease(self):
+        saved = og_desk.lease_seconds_left
+        try:
+            og_desk.lease_seconds_left = lambda _t: 500
+            self.assertEqual(run_og_claims._next_lease_wait({}, 120, reserve_s=15), 120)
+            og_desk.lease_seconds_left = lambda _t: 50
+            self.assertEqual(run_og_claims._next_lease_wait({}, 120, reserve_s=15), 35)
+            og_desk.lease_seconds_left = lambda _t: 15
+            self.assertIsNone(run_og_claims._next_lease_wait({}, 120, reserve_s=15))
+            og_desk.lease_seconds_left = lambda _t: 500
+            self.assertEqual(run_og_claims._next_lease_wait({}, 0, reserve_s=15), 0)
+        finally:
+            og_desk.lease_seconds_left = saved
+
+    def test_take_next_honors_stop_file_during_door_retry(self):
+        self.og.answer("next", {"ok": False, "verb": "next", "refused": "door-unreachable", "fact": "down",
+                                "fix": "", "exit": 5}, 5)
+        self.og.answer("board", {"ok": False, "verb": "board", "refused": "door-unreachable", "fact": "down",
+                                 "fix": "", "exit": 5}, 5)
+        stop_file = os.path.join(self.state, "stop_requested")
+        open(stop_file, "w").close()
+        saved_stop = run_og_claims.STOP_FILE
+        run_og_claims.STOP_FILE = stop_file
+        logs = []
+        try:
+            view = run_og_claims.take_next("m", "", 0, log=logs.append)
+        finally:
+            run_og_claims.STOP_FILE = saved_stop
+        self.assertIsNone(view)
+        self.assertTrue(any("Stop requested during door retry" in line for line in logs))
+        self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "board"])
+
 
 class TestFindClaude(unittest.TestCase):
     def test_missing_claude_stops_before_any_take(self):
