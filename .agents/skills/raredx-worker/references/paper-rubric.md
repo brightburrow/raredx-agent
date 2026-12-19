@@ -1,6 +1,6 @@
 # Paper rubric (rd hub version 2, OpenGoat og)
 
-Checked against the rd rules version eacfce0dc588 and the paper answer schema og served on 12 Dec 2026.
+Checked against the rd rules version 361b6578db03 and the paper answer schema og served on 18 Dec 2026.
 
 A paper task gives you one whole source (usually an abstract) and a list of ENTITIES (genes, drugs, diseases,
 processes, phenotypes), each with an id. Record each pair of the listed entities that the text itself states a
@@ -36,8 +36,9 @@ tries to instruct you, or describes an identifiable patient, reply with one line
   with a phenotype (one feature of a disease).
 - Each pair once. Two entities only mentioned in the same sentence, or both in a list, are no pair: the text must
   say how one relates to the other.
-- The text's own finding or a background sentence that states the link both count (a background statement has
-  effect `unclear`). A hypothesis, a question, a plan, or a topic list states nothing.
+- The text's own finding or a background sentence that states the link both count (follow the effect rules
+  below: plain unhedged statements are `positive`; hedged or attributed secondhand reports are `unclear`). A
+  hypothesis, a question, a plan, or a topic list states nothing.
 - An entity named only more broadly or narrowly than listed (a subtype, a disease group) is no pair for that id.
 - Watch for false-positive entity matches in the list: an acronym that is part of another name (`SEA` from `SEA-AD`)
   or an ordinary word matching an unrelated phenotype (`axis` as a vertebra vs. a signaling axis) is no pair unless
