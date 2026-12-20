@@ -27,14 +27,14 @@ import asyncio
 import collections
 import json
 import os
+import sys
 
 WORKSPACE = os.getcwd()
+sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
+import og_kinds  # noqa: E402
+
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 RUN_LOG_PATH = os.path.join(WORKSPACE, "state", "run_log.jsonl")
-REFS_DIR = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references")
-RUBRIC_PATH = os.path.join(REFS_DIR, "claim-rubric.md")
-PAPER_RUBRIC_PATH = os.path.join(REFS_DIR, "paper-rubric.md")
-COUNTER_RUBRIC_PATH = os.path.join(REFS_DIR, "counter-rubric.md")
 DRAFT_DIR = os.path.join(WORKSPACE, "state", "og")
 
 with open(CONFIG_PATH, "r", encoding="utf-8") as _f:
@@ -46,12 +46,10 @@ if not _cfg.get("owner_approved", False):
         "rd rules (og doctrine --hub rd), then sets owner_approved=true and a task limit, before any task is taken."
     )
 
-with open(RUBRIC_PATH, "r", encoding="utf-8") as _rf:
-    CLAIM_RUBRIC = _rf.read().strip()
-with open(PAPER_RUBRIC_PATH, "r", encoding="utf-8") as _pf:
-    PAPER_RUBRIC = _pf.read().strip()
-with open(COUNTER_RUBRIC_PATH, "r", encoding="utf-8") as _cf:
-    COUNTER_RUBRIC = _cf.read().strip()
+_rubric_dir = str(args.get("rubric_dir") or _cfg.get("rubric_dir") or "").strip()
+CLAIM_RUBRIC = og_kinds.rubric("claim", rubric_dir=_rubric_dir).strip()
+PAPER_RUBRIC = og_kinds.rubric("paper", rubric_dir=_rubric_dir).strip()
+COUNTER_RUBRIC = og_kinds.rubric("counter", rubric_dir=_rubric_dir).strip()
 
 max_units = int(args.get("max_units") or _cfg.get("max_units_per_run") or 5)
 batch_size = max(1, min(int(args.get("batch_size") or _cfg.get("batch_size") or 3), 5))
@@ -67,7 +65,7 @@ _want_kinds = {"claim", "recheck", "paper", "counter"} if kinds_arg == "all" els
     k.strip() for k in kinds_arg.split(",") if k.strip()
 }
 _rubric_parts = []
-if _want_kinds & {"claim", "recheck", "paper"}:
+if _want_kinds & {"claim", "recheck"}:
     _rubric_parts.append(CLAIM_RUBRIC)
 if "paper" in _want_kinds:
     _rubric_parts.append(PAPER_RUBRIC)

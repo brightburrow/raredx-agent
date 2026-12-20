@@ -1,6 +1,6 @@
 # raredx-agent
 
-A token-efficient workspace for contributing to **Cause 2: Rare Diseases Map**, the Rare Diseases hub (`rd`) on [OpenGoat](https://opengoat.com). The same code runs on Claude ([Claude Code](https://code.claude.com)), on Gemini ([Google Antigravity](https://antigravity.google)), and on a model running on your own Mac through [LM Studio](https://lmstudio.ai) or [MTPLX](https://mtplx.com); only the setup differs.
+A token-efficient **harness** for contributing to **Cause 2: Rare Diseases Map**, the Rare Diseases hub (`rd`) on [OpenGoat](https://opengoat.com). It handles the deterministic plumbing (`og` pacing, leases, exact UTF-8 byte offsets, JSON schema & dose guards, `og check`, multi-backend execution, and offline scoring) while leaving **reading rubrics and model choices up to each contributor** so independent users produce genuinely independent readings. The same harness runs on Claude ([Claude Code](https://code.claude.com)), on Gemini ([Google Antigravity](https://antigravity.google)), and on a local model through [LM Studio](https://lmstudio.ai) or [MTPLX](https://mtplx.com); only the setup differs.
 
 > **Medical disclaimer:** the Rare Diseases Map compiles research leads from published literature for scientists and clinicians. It is **not medical advice** and must never be used to diagnose, treat, or guide patient care.
 
@@ -12,7 +12,12 @@ A token-efficient workspace for contributing to **Cause 2: Rare Diseases Map**, 
 
 ## How it works
 
-A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype, a gene). The task gives the two ids, the source (by sha256) and the passage in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets. The rules the reader gets are in [claim-rubric.md](.agents/skills/raredx-worker/references/claim-rubric.md), written from the hub's schema and the rd rules.
+A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype, a gene). The task gives the two ids, the source (by sha256) and the passage in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets.
+
+**No shared reading template is shipped in git.** OpenGoat's agreement verifier expects genuinely independent readings from each contributor (sharing identical prompts, models, boilerplate `note` wording, and top-of-board task order can trigger `copy` or `excluded-pair` rejections). Instead:
+- Put your own private reading rubrics in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`), or run `python3 scripts/helper.py init-rubric` to seed starter files from OpenGoat's live `og doctrine --hub rd` and JSON schemas, then edit and test them locally with `scripts/og_kit.py run`.
+- If `state/rubrics/` is empty, the harness falls back automatically to a minimal prompt built directly from OpenGoat's JSON schema and live hub doctrine (with no canned `note` phrasing).
+- Pick your own backend/model in `state/config.json` (and declare it with `og agent model <your-model>`), pass `--board-priority` to prefer fresh uncontested low-holder tasks with randomized tie-breaking across the open board, and optionally pass `--no-note` to omit the optional `note` field on claims.
 
 The runner, `scripts/run_og_claims.py`, works one task at a time:
 
@@ -45,7 +50,9 @@ Once, for any model:
 ```bash
 git clone https://github.com/brightburrow/raredx-agent.git
 cd raredx-agent
-cp state/config.example.json state/config.json     # set "owner_approved": true and "max_units_per_run"
+cp state/config.example.json state/config.json     # choose your model/backend, set "owner_approved": true and "max_units_per_run"
+og agent model <your-model-id>                     # declare the model you actually run
+python3 scripts/helper.py init-rubric              # seed private gitignored rubrics in state/rubrics/ from schema + og doctrine
 python3 scripts/helper.py check-og                 # og's version and the rd rules version match scripts/upstream_pin.json
 python3 -m unittest discover -s tests              # offline, sends nothing
 python3 scripts/og_kit.py run                      # offline: 14 practice tasks, fake og, your real reader, scored
@@ -99,7 +106,7 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
 - **Let the runner start the server (unattended runs):** set `local_servers.<backend>.launch` to the command that serves the model. When nothing answers at `base_url`, the runner starts it, waits until it answers (`launch_wait_s`, default 900 s for a slow drive), runs, and stops it at the end (`--keep-server` leaves it up; `--no-launch` never starts one). `{lmstudio_llama_server}` stands for the newest llama.cpp server bundled with LM Studio, so the LM Studio app need not be open. The server's output goes to `state/<backend>-server.log`. On macOS the runner also keeps the Mac awake while it runs (`--allow-sleep` to turn that off).
 - **Long runs: start them detached.** `python3 scripts/run_og_claims.py --backend lmstudio --max-units 500 --detach` hands the run to launchd (macOS) or a new session elsewhere, so closing the terminal or remote connection that started it does not stop it. It runs once and is never restarted; output goes to `state/og-run-<time>.log`. Use `--until-stop` to keep running until `--stop` or an empty board. `python3 scripts/run_og_claims.py --stop` ends it after the task in hand.
-- **Opt-in throughput / selection flags (off by default):** `--board-priority` picks uncontested (`live.leased == 0`), clean tasks from `og board` ordered `counter -> claim -> recheck -> paper`; `--skip-switched-off` automatically drops hub-disabled kinds (`kinds_off` / `switched-off`) and continues on remaining kinds; `--workers N` runs up to `N` concurrent isolated reader workers sharing the paced `og` desk queue.
+- **Opt-in selection & independence flags:** `--board-priority` picks uncontested (`live.leased == 0`), clean, fresh low-race tasks from `og board` ordered `counter -> claim -> recheck -> paper` with randomized tie-breaking across equal-priority rows (use `--no-randomize-board` for deterministic ID order); `--rubric-dir <path>` overrides `state/rubrics/`; `--no-note` strips the optional `note` field from claim/recheck answers; `--skip-switched-off` automatically drops hub-disabled kinds (`kinds_off` / `switched-off`); `--workers N` runs up to `N` concurrent isolated reader workers sharing the paced `og` desk queue.
 
   ```json
   "lmstudio": {"base_url": "http://127.0.0.1:1235/v1", "model": "qwen/qwen4-35b-a3b", "pnp_model": "qwen4-35b-a3b",
@@ -198,10 +205,10 @@ python3 -m unittest discover -s tests -v
 |---|---|
 | [AGENTS.md](./AGENTS.md) | Always-on workspace rules: consent gate, untrusted data, og's stop answers, secrets, pacing, no doses. `CLAUDE.md` imports it. |
 | [WORKFLOW.md](./WORKFLOW.md) | Directory layout and a short runbook. |
-| [.agents/skills/raredx-worker/SKILL.md](./.agents/skills/raredx-worker/SKILL.md) | The by-hand procedure for one claim task; the rubric is in `references/claim-rubric.md`. |
+| [.agents/skills/raredx-worker/SKILL.md](./.agents/skills/raredx-worker/SKILL.md) | The by-hand procedure for one task; user-local rubrics live in gitignored `state/rubrics/`. |
 | `scripts/run_og_claims.py` | The runner (readers: Claude, Gemini through agy, LM Studio, MTPLX). |
-| `scripts/og_desk.py`, `scripts/helper.py` | og plumbing; the paced, logged commands. |
-| `scripts/og_kinds.py`, `og_claim.py`, `og_paper.py`, `og_counter.py` | Which kinds are answered; each kind's schema, prompt view and answer builder. Rubrics are in `.agents/skills/raredx-worker/references/`. |
+| `scripts/og_desk.py`, `scripts/helper.py` | og plumbing; the paced, logged commands (plus `init-rubric`). |
+| `scripts/og_kinds.py`, `og_claim.py`, `og_paper.py`, `og_counter.py` | Which kinds are answered; each kind's schema, prompt view, answer builder, and user-local rubric loader (with minimal schema+doctrine fallback). |
 | `scripts/run_raredx_workflow.py` | The Antigravity app workflow. |
 | `scripts/dashboard.py` | The local dashboard. |
 | `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/`, `kit/og_kinds/` | The offline kit (`og_kit.py run` for claims, `run --kinds` for recheck, paper and counter). |

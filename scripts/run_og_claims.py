@@ -55,7 +55,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE = REPO_ROOT
 CONFIG_PATH = os.path.join(WORKSPACE, "state", "config.json")
 STOP_FILE = os.path.join(WORKSPACE, "state", "stop_requested")
-RUBRIC_PATH = os.path.join(WORKSPACE, ".agents", "skills", "raredx-worker", "references", "claim-rubric.md")
+RUBRIC_PATH = og_kinds.CLAIM_RUBRIC
 BACKENDS = ("claude", "agy", "gemini-handoff") + tuple(local_llm.LOCAL_BACKENDS)
 DEFAULT_CLAIM_ROUTE = {"model": "claude-sonnet-5-5", "effort": "medium"}
 # Gemini: Hydrogen at medium matched or beat Neon low on real hub edge cases at ~43% lower cost (13 Dec 2026).
@@ -387,7 +387,8 @@ def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take
     return "error"
 
 
-def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_switched_off: bool = False) -> str:
+def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_switched_off: bool = False,
+             rubric_dir: str = "", omit_note: bool = False) -> str:
     """Answer one held task. Returns submitted, dropped, withdrawn, switched_off, reader_error or error;
     raises og_desk.StopRun or ReaderHalted."""
     take0 = helper.og_load_take(task)
@@ -409,7 +410,7 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_
     if og_desk.lease_seconds_left(take) < MIN_LEASE_S:
         drop(task, "lease too short to read", model, {})
         return "dropped"
-    reader.system = READER_NOTE + "\n\n" + og_kinds.rubric(kind)
+    reader.system = READER_NOTE + "\n\n" + og_kinds.rubric(kind, rubric_dir=rubric_dir)
     prompt = task_prompt(og_kinds.prompt_view(kind, ctx))
     first = True
     problem = ""
@@ -438,6 +439,8 @@ def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_
         if draft is None:
             problem = "No JSON object found in the reply."
             continue
+        if omit_note and kind in ("claim", "recheck") and isinstance(draft, dict):
+            draft.pop("note", None)
         try:
             path, answer, warnings = helper.og_build(task, draft, context_bytes=context_bytes)
             for w in warnings:
@@ -554,8 +557,8 @@ def preflight_handoff(args, cfg: dict) -> str:
 
 def make_reader(args, cfg: dict, backend: str) -> tuple:
     """(reader, pnp_model): the reader, and the model id og reports as OG_MODEL."""
-    with open(RUBRIC_PATH, "r", encoding="utf-8") as f:
-        rubric = f.read()
+    rubric_dir = getattr(args, "rubric_dir", "") or str(cfg.get("rubric_dir") or "")
+    rubric = og_kinds.rubric("claim", rubric_dir=rubric_dir)
     timeout_s = claude_cli.parse_timeout_s(args.timeout)
     if backend == "claude":
         route = claim_route(cfg, "claude")
@@ -668,9 +671,10 @@ class BoardCache:
     """Short-lived queue of takeable task ids from `og board` (~8 MB JSON), so prefer_board does not re-fetch
     the whole board on every single task."""
 
-    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S, priority: bool = False):
+    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S, priority: bool = False, randomize: bool = False):
         self.ttl_s = ttl_s
         self.priority = priority
+        self.randomize = randomize
         self.fetched_at = 0.0
         self.kinds = ()
         self.queue = []
@@ -681,7 +685,8 @@ class BoardCache:
         self.queue = [i for i in self.queue if i not in exclude]
         if not self.queue or self.kinds != kinds or (now - self.fetched_at) >= self.ttl_s:
             board_data = og_desk.board(pnp_model)
-            self.queue = [i for i in og_desk.takeable(board_data, kinds, 200 + len(exclude), priority=self.priority)
+            self.queue = [i for i in og_desk.takeable(board_data, kinds, 200 + len(exclude),
+                                                      priority=self.priority, randomize=self.randomize)
                           if i not in exclude]
             self.kinds = kinds
             self.fetched_at = time.monotonic()
@@ -821,7 +826,13 @@ def main(argv=None) -> int:
     ap.add_argument("--handoff-mode", choices=("", "chat", "task"), default="",
                     help="gemini-handoff backend mode: chat (default) or task")
     ap.add_argument("--board-priority", action="store_true",
-                    help="Opt-in: pick tasks from og board sorted by uncontested seats and expected value (counter -> claim -> recheck -> paper)")
+                    help="Opt-in: pick tasks from og board sorted by uncontested seats, fresh low-race tasks, and expected value (counter -> claim -> recheck -> paper)")
+    ap.add_argument("--no-randomize-board", action="store_true",
+                    help="Disable random tie-breaking across equal-priority board tasks (default: randomized so independent harness users scatter across the board)")
+    ap.add_argument("--rubric-dir", default="",
+                    help="Directory containing user-local claim-rubric.md / paper-rubric.md / counter-rubric.md (default: state/rubrics/; falls back to minimal schema+doctrine prompt when absent)")
+    ap.add_argument("--no-note", action="store_true",
+                    help="Opt-in: strip the optional `note` field from claim/recheck answers to avoid free-text phrasing overlap")
     ap.add_argument("--skip-switched-off", action="store_true",
                     help="Opt-in: drop hub-disabled kinds (kinds_off / switched-off) from active kinds and continue on remaining kinds")
     ap.add_argument("--workers", type=int, default=1,
@@ -990,21 +1001,30 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
     reader, pnp_model = make_reader(args, cfg, backend)
     base_timeout = getattr(reader, "timeout_s", None) or claude_cli.parse_timeout_s(args.timeout)
     kinds = helper.og_kinds_of(getattr(args, "kind", "")) or og_kinds.SUPPORTED
+    rubric_dir = getattr(args, "rubric_dir", "") or str(cfg.get("rubric_dir") or "")
+    omit_note = bool(getattr(args, "no_note", False) or cfg.get("omit_note", False))
+    randomize_board = not bool(getattr(args, "no_randomize_board", False))
     board_priority = bool(getattr(args, "board_priority", False))
     skip_switched_off = bool(getattr(args, "skip_switched_off", False))
     workers = max(1, min(int(getattr(args, "workers", 1) or 1), MAX_WORKERS))
     if skip_switched_off:
         kinds = _filter_switched_off_at_start(kinds, pnp_model)
     cap_label = "until-stop" if max_units is None else str(max_units)
-    extras = []
+    rubric_src = og_kinds.rubric_source("claim", rubric_dir=rubric_dir)
+    extras = [f"rubric={rubric_src}"]
     if board_priority:
         extras.append("board_priority=on")
+    if omit_note:
+        extras.append("omit_note=on")
     if skip_switched_off:
         extras.append("skip_switched_off=on")
     if workers > 1:
         extras.append(f"workers={workers}")
     extra_str = (" " + " ".join(extras)) if extras else ""
     print(f"rd runner: backend={backend} model={pnp_model} max_units={cap_label} kinds={','.join(kinds)}{extra_str}")
+    if rubric_src.startswith("minimal-schema"):
+        print("Note: no user rubric in state/rubrics/; using minimal schema+doctrine prompt "
+              "(run `python3 scripts/helper.py init-rubric` to seed your own private rubrics).")
     stop_requested()  # a stop asked for before this run started does not apply to it
     if not kinds:
         if hasattr(reader, "close"):
@@ -1028,7 +1048,8 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
             print(f"[{done + 1}/{cap_label}] Held task {task}")
             reader.usage = {}
             reader.timeout_s = base_timeout
-            r = work_one(task, reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+            r = work_one(task, reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off,
+                         rubric_dir=rubric_dir, omit_note=omit_note)
             if r == "switched_off":
                 tk = og_desk.task_view(take).get("kind") or ""
                 if tk in active_kinds:
@@ -1045,7 +1066,7 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                 return 5
         skip = recently_given_back()
         board_done = recently_submitted()
-        board_cache = BoardCache(priority=board_priority)
+        board_cache = BoardCache(priority=board_priority, randomize=randomize_board)
         if workers == 1:
             given_back = 0
             repeats, prefer_board = 0, board_priority
@@ -1088,7 +1109,8 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                 print(f"[{done + 1}/{cap_label}] {view['kind'].capitalize()} {view['task']} (price {view['price']})")
                 reader.usage = {}
                 reader.timeout_s = base_timeout
-                r = work_one(view["task"], reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+                r = work_one(view["task"], reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off,
+                             rubric_dir=rubric_dir, omit_note=omit_note)
                 print(f"  -> {r}")
                 if r == "switched_off":
                     if view["kind"] in active_kinds:
@@ -1222,7 +1244,8 @@ def run(args, cfg: dict, backend: str, max_units) -> int:
                         w_reader.usage = {}
                         w_reader.timeout_s = base_timeout
                         try:
-                            r = work_one(tid, w_reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off)
+                            r = work_one(tid, w_reader, pnp_model, args.context_bytes, skip_switched_off=skip_switched_off,
+                                         rubric_dir=rubric_dir, omit_note=omit_note)
                         except ReaderHalted as e:
                             with state_lock:
                                 in_flight.discard(tid)

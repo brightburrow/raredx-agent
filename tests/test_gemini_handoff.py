@@ -169,6 +169,34 @@ class TestBoardPriorityAndSwitchedOff(unittest.TestCase):
         self.assertEqual(prio_order[:3], ["5" * 64, "4" * 64, "3" * 64])
         self.assertEqual(prio_order[-1], "2" * 64)  # contested last seat comes dead last
 
+    def test_takeable_priority_prefers_fresh_low_race_and_randomizes_ties(self):
+        import random
+        # Fresh h0/3 claim must beat deeply disputed h13/14 claim even though seats_left is 3 vs 1
+        board = {"tasks": [
+            {"id": "a" * 64, "kind": "claim", "price": 3, "race": 14, "holders": 13, "dead_ends": 0,
+             "you": "takeable", "live": {"holders": 13, "leased": 0, "full": False}},
+            {"id": "b" * 64, "kind": "claim", "price": 3, "race": 3, "holders": 0, "dead_ends": 0,
+             "you": "takeable", "live": {"holders": 0, "leased": 0, "full": False}},
+        ]}
+        prio = og_desk.takeable(board, ("claim",), limit=10, priority=True)
+        self.assertEqual(prio, ["b" * 64, "a" * 64])
+
+        # Equal-priority ties randomize across different seeds while staying inside the same tier
+        equal_tasks = [
+            {"id": f"{i:064x}", "kind": "claim", "price": 3, "race": 3, "holders": 0, "dead_ends": 0,
+             "you": "takeable", "live": {"holders": 0, "leased": 0, "full": False}}
+            for i in range(1, 21)
+        ]
+        # Add one crowded race=14 task that must stay last even under randomization
+        crowded = {"id": "f" * 64, "kind": "claim", "price": 3, "race": 14, "holders": 13, "dead_ends": 0,
+                   "you": "takeable", "live": {"holders": 13, "leased": 0, "full": False}}
+        b2 = {"tasks": equal_tasks + [crowded]}
+        o1 = og_desk.takeable(b2, ("claim",), limit=25, priority=True, randomize=True, rng=random.Random(1))
+        o2 = og_desk.takeable(b2, ("claim",), limit=25, priority=True, randomize=True, rng=random.Random(2))
+        self.assertNotEqual(o1[:20], o2[:20])
+        self.assertEqual(o1[-1], "f" * 64)
+        self.assertEqual(o2[-1], "f" * 64)
+
     def test_switched_off_kinds_parses_status_json(self):
         st = {"switches": {"off": [
             {"cause": "rd", "switch": "kinds_off", "value": ["paper"]},

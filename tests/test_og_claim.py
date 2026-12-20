@@ -451,7 +451,7 @@ class TestWorkflowScript(unittest.TestCase):
         compile(src, path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
         for old in ("helper.py next", "build-answer", "rare.sh", "helper.py submit", "helper.py release"):
             self.assertNotIn(old, src.replace("rare.sh next", ""), old)
-        for new in ("og-get", "og-show", "og-build", "og-submit", "og-drop", "claim-rubric.md"):
+        for new in ("og-get", "og-show", "og-build", "og-submit", "og-drop", "og_kinds.rubric"):
             self.assertIn(new, src)
 
 
@@ -719,6 +719,35 @@ class TestRunner(StateCase):
         self.assertIsNone(view)
         self.assertTrue(any("Stop requested during door retry" in line for line in logs))
         self.assertEqual([c["argv"][0] for c in self.og.calls()], ["next", "board"])
+
+    def test_omit_note_strips_optional_note_before_building(self):
+        self.hold()
+        self.og.answer("check", {"ok": True, "verb": "check", "verdict": "pass"})
+        self.og.answer("submit", {"ok": True, "verb": "submit", "stage": "sealed"})
+        reply = json.dumps({
+            "stated": "stated", "relation": "inhibits", "effect": "positive",
+            "note": "boilerplate explanation that should be stripped",
+            "spans": ["Rapamycin inhibits MTOR in these cells"],
+        })
+        reader = FakeReader([reply])
+        built = []
+        orig_build = helper.og_build
+
+        def spy_build(*a, **kw):
+            res = orig_build(*a, **kw)
+            built.append(res[1])
+            return res
+
+        helper.og_build = spy_build
+        try:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                r = run_og_claims.work_one(TASK, reader, "claude-sonnet-5-5", 200, log=lambda *_: None, omit_note=True)
+        finally:
+            helper.og_build = orig_build
+        self.assertEqual(r, "submitted")
+        self.assertEqual(len(built), 1)
+        self.assertNotIn("note", built[0])
+        self.assertEqual(built[0]["stated"], "stated")
 
 
 class TestFindClaude(unittest.TestCase):

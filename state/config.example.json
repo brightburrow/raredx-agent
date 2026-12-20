@@ -3,6 +3,8 @@
   "approved_at": "",
   "max_units_per_run": 5,
   "batch_size": 3,
+  "rubric_dir": "state/rubrics",
+  "omit_note": false,
   "og_backend": "claude",
   "og_pnp_model": "",
   "og_routing": {
