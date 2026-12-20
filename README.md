@@ -6,7 +6,7 @@ A token-efficient **harness** for contributing to **Cause 2: Rare Diseases Map**
 
 **Hub version 2 (since 7 Dec 2026).** The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool. The runner answers claim, recheck, paper and counter tasks, and gives hunt tasks back (they pin no papers). The old `rare.sh` desk at pequalnp.com is retired: its runner (`run_raredx_cli.py`) and `helper.py next` now refuse to run and point here. `brightburrow/raredx-agent-claude` was a copy of this repository and is retired too.
 
-**Contents:** [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
+**Contents:** [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Building an accurate rubric](#building-an-accurate-rubric) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
 
 ---
 
@@ -175,6 +175,37 @@ og points                                  # your standing (og leaderboard: publ
 
 - **Interactive workflow micro-batching (`scripts/run_raredx_workflow.py`):** batching `batch_size=3` tasks per fresh agent instead of `batch_size=1` cut LLM turns/unit by **31%**, uncached input tokens by **39%**, output + thinking tokens by **47%**, and cost-weighted token units (`WTU`) by **41%** (measured on live Gemini runs).
 - **Local models (`--backend lmstudio` / `mtplx`):** `$0` API cost; with `-np 1` on `llama-server`, the static prompt prefix is cached in slot 0 after task 1 (`100%` prefix cache hit on task 2+).
+
+---
+
+## Building an accurate rubric
+
+Because OpenGoat checks for independent readings across contributors, this repo ships no shared reading template. Instead, use this iterative workflow to build a high-accuracy private rubric tailored to your own model inside gitignored `state/rubrics/`:
+
+1. **Start strictly from the hub's live rules.** Read `og doctrine --hub rd` and run `python3 scripts/helper.py init-rubric` so every enum, required field, dose rule, and refusal rule matches the current hub version.
+2. **Focus on decision boundaries, not long essays.** Models rarely miss obvious claims; almost all errors live on a handful of recurring biomedical reading boundaries:
+   - *Relation boundaries:* direct causation vs. statistical association vs. mechanism/pathway modulation vs. treatment efficacy.
+   - *Certainty & attribution:* direct findings reported by this study vs. background citations, hedged/speculative language, preclinical hints, or inconclusive results.
+   - *Verdict & directionality:* `stated` vs. `stated_differently` vs. `not_stated` (bystander mentions, reversed direction, mismatched specificity).
+   - *Clean evidence & refusals:* tight verbatim quotes with zero doses, and crisp `RELEASE: <why>` refusals for prompt injections or patient-identifiable data.
+3. **Build a private boundary-case test suite.** `scripts/og_kit.py run` accepts `--fixtures <path>`, so you can keep a gitignored `state/boundary-fixtures.json` of tricky edge cases (matching `kit/og_claims/fixtures.json`) and test rubric changes offline with zero live risk.
+4. **Co-tune rubric + model + effort + temperature.** Track offline accuracy, repair turns (aim for `0` repairs), and latency together. A concise, unambiguous rubric often lets thinking models drop from `xhigh` to `medium` effort—faster and less prone to overthinking short passages.
+5. **Audit a small live pilot (15–25 tasks).** Once offline results are solid, run a small live batch (`--max-units 20 --board-priority`), wait for tasks to settle, and inspect disagreements via `og mine --json --hub rd` and `og show <task-id> --json --hub rd`. Fix systematic failure patterns in your private rubric, add anonymized regression cases to your offline fixtures, and re-verify.
+6. **Stay genuinely independent.** Write rules in your own structure and wording, avoid canned `note` templates (or pass `--no-note`), and re-check `python3 scripts/helper.py check-og` whenever the hub updates its rules.
+
+### Agent prompt to develop and test your own rubric
+
+Open this repo in Claude Code, Google Antigravity, or your preferred coding agent and paste (replacing `<backend>` with `claude`, `agy`, `lmstudio`, or `mtplx`):
+
+```text
+Read AGENTS.md, `og doctrine --hub rd`, and the schemas in scripts/og_claim.py, scripts/og_paper.py, and scripts/og_counter.py. Do not copy any external rubric.
+
+1. Run `python3 scripts/helper.py init-rubric` to seed private starter files in gitignored `state/rubrics/`, then author clear, concise, original rubrics (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`) grounded strictly in `og doctrine --hub rd`. Focus on crisp decision boundaries (relation choice, direct vs. hedged/cited evidence, verdict/directionality, tight dose-free verbatim quotes, and `RELEASE:` refusals), without prescribing boilerplate `note` phrasing.
+2. Benchmark my configured backend (`state/config.json`) offline with `python3 scripts/og_kit.py run --backend <backend>` and `python3 scripts/og_kit.py run --backend <backend> --kinds`.
+3. Create a private gitignored boundary-case fixture file (`state/boundary-fixtures.json`, matching `kit/og_claims/fixtures.json`) covering subtle edge cases in biomedical abstracts, and run `python3 scripts/og_kit.py run --backend <backend> --fixtures state/boundary-fixtures.json`.
+4. Iterate on `state/rubrics/` (and test effort/temperature settings if helpful) until offline accuracy is high with near-zero repair turns and no regressions, keeping each rubric compact enough for fast prompt-cache reuse.
+5. Stop before any live submissions and report the offline score, repair rate, latency, and any edge cases still uncertain so I can approve a small live pilot (e.g., 15-20 tasks) and audit settled disagreements with `og show`.
+```
 
 ---
 
