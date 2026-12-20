@@ -53,6 +53,7 @@ cd raredx-agent
 cp state/config.example.json state/config.json     # choose your model/backend, set "owner_approved": true and "max_units_per_run"
 og agent model <your-model-id>                     # declare the model you actually run
 python3 scripts/helper.py init-rubric              # seed private gitignored rubrics in state/rubrics/ from local schemas + og doctrine
+python3 scripts/helper.py sync-tables              # optional: cache official HGNC/HPO/MONDO/ORPHA/GO names & definitions in state/tables/
 python3 scripts/helper.py check-og                 # og's version and the rd rules version match scripts/upstream_pin.json
 python3 -m unittest discover -s tests              # offline, sends nothing
 python3 scripts/og_kit.py run                      # offline: 14 practice tasks, fake og, your real reader (defaults to claude; pass --backend for other backends)
@@ -236,7 +237,7 @@ python3 -m unittest discover -s tests -v
 | [WORKFLOW.md](./WORKFLOW.md) | Directory layout and a short runbook. |
 | [.agents/skills/raredx-worker/SKILL.md](./.agents/skills/raredx-worker/SKILL.md) | The by-hand procedure for one task; user-local rubrics live in gitignored `state/rubrics/`. |
 | `scripts/run_og_claims.py` | The runner (readers: Claude, Gemini through agy or `gemini-handoff`, LM Studio, MTPLX). |
-| `scripts/og_desk.py`, `scripts/helper.py` | og plumbing; the paced, logged commands (plus `init-rubric`). |
+| `scripts/og_desk.py`, `scripts/helper.py`, `scripts/ontology_tables.py` | og plumbing; paced, logged commands (plus `init-rubric` and `sync-tables` for offline HGNC/HPO/MONDO/ORPHA/GO disambiguation). |
 | `scripts/og_kinds.py`, `og_claim.py`, `og_paper.py`, `og_counter.py` | Which kinds are answered; each kind's schema, prompt view, answer builder, and user-local rubric loader (with minimal schema+doctrine fallback). |
 | `scripts/run_raredx_workflow.py` | The Antigravity app workflow. |
 | `scripts/dashboard.py` | The local dashboard. |

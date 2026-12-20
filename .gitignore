@@ -5,6 +5,7 @@ rare-diseases/
 # Local user config, private rubrics, run logs, and archived unit data
 state/config.json
 state/rubrics/
+state/tables/
 state/run_log.jsonl
 state/eval_archive/
 state/*.json
