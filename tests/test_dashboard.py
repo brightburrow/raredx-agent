@@ -88,15 +88,65 @@ class TestBuildCommand(unittest.TestCase):
         with self.assertRaises(ValueError):  # the config's backend counts when the form leaves it empty
             dashboard.build_command({"model": "sonnet"}, 5, cfg_backend="agy")
 
+    def test_new_run_options(self):
+        cmd = dashboard.build_command({
+            "until_stop": True,
+            "backend": "lmstudio",
+            "board_priority": True,
+            "skip_switched_off": True,
+            "no_note": True,
+            "workers": 3,
+        }, 5)
+        self.assertEqual(cmd[3:], [
+            "--until-stop", "--backend", "lmstudio",
+            "--board-priority", "--skip-switched-off", "--no-note", "--workers", "3",
+        ])
+        # workers=1 is the default and omitted cleanly
+        cmd1 = dashboard.build_command({"max_units": 10, "workers": 1, "board_priority": True}, 5)
+        self.assertEqual(cmd1[3:], ["--max-units", "10", "--board-priority"])
+
     def test_old_desk_fields_are_not_passed(self):
         cmd = dashboard.build_command({"kind": "read", "level": "hard", "archive": True}, 5)
         self.assertEqual(cmd[3:], ["--max-units", "5"])
 
     def test_rejects_bad_input(self):
-        for bad in ({"max_units": 0}, {"max_units": 501}, {"max_units": "x"}, {"backend": "gemini; rm"},
-                    {"model": "opus; rm -rf /"}, {"effort": "max"}, {"kinds": ["hunt"]}):
+        for bad in ({"max_units": 0}, {"max_units": 501}, {"max_units": "x"}, {"max_units": True},
+                    {"backend": "gemini; rm"}, {"model": "opus; rm -rf /"}, {"effort": "max"},
+                    {"kinds": ["hunt"]}, {"workers": 0}, {"workers": 17}, {"workers": "two"}, {"workers": True}):
             with self.assertRaises(ValueError, msg=bad):
                 dashboard.build_command(bad, 5)
+
+    def test_config_view_and_route_pnp_model_per_backend(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = os.path.join(d, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "owner_approved": True,
+                    "max_units_per_run": 15,
+                    "og_backend": "lmstudio",
+                    "omit_note": True,
+                    "local_servers": {
+                        "lmstudio": {
+                            "base_url": "http://127.0.0.1:8083/v1",
+                            "model": "muse-glimmer-1.5-q4-dflash2",
+                            "pnp_model": "muse-glimmer-1.5-q4-med",
+                            "effort": "medium",
+                        }
+                    },
+                }, f)
+            saved = dashboard.CONFIG_PATH
+            try:
+                dashboard.CONFIG_PATH = cfg_path
+                view = dashboard.config_view()
+                self.assertEqual(view["backend"], "lmstudio")
+                self.assertTrue(view["omit_note"])
+                self.assertEqual(view["all_routes"]["lmstudio"]["pnp_model"], "muse-glimmer-1.5-q4-med")
+                self.assertIn("claude", view["all_routes"])
+                self.assertIn("gemini-handoff", view["all_routes"])
+                self.assertEqual(dashboard.route_pnp_model(backend="lmstudio"), "muse-glimmer-1.5-q4-med")
+                self.assertEqual(dashboard.route_pnp_model(backend="claude"), "claude-sonnet-5-5")
+            finally:
+                dashboard.CONFIG_PATH = saved
 
 
 class TestReadLog(unittest.TestCase):
