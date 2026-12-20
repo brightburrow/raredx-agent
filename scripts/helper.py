@@ -1888,7 +1888,7 @@ def _og_kinds():
     return og_kinds
 
 
-def og_task_context(task: str, context_bytes: int = 4000) -> tuple:
+def og_task_context(task: str, context_bytes: int = 16000) -> tuple:
     """(take, source bytes, context) of a held task of a kind this workspace answers (og_kinds.SUPPORTED)."""
     take = og_load_take(task)
     if not take:
@@ -1925,7 +1925,7 @@ def cmd_og_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def og_build(task: str, draft: dict, allow_dose: bool = False, context_bytes: int = 4000) -> tuple:
+def og_build(task: str, draft: dict, allow_dose: bool = False, context_bytes: int = 16000) -> tuple:
     """Build and write the answer of a held task. Returns (answer path, answer, warnings); raises ValueError
     (og_kinds.NothingStated when a paper draft records no pair)."""
     og = _og()
@@ -2259,7 +2259,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_osh = add_sub("og-show", help="A held claim task as the reader sees it: ask, ids and the passage, framed as data")
     p_osh.add_argument("task")
-    p_osh.add_argument("--context", type=int, default=4000, help="Bytes of source shown before and after the passage")
+    p_osh.add_argument("--context", type=int, default=16000, help="Bytes of source shown before and after the passage")
     p_osh.add_argument("--json", action="store_true")
     p_osh.set_defaults(func=cmd_og_show)
 
