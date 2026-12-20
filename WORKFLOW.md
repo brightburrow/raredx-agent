@@ -8,7 +8,7 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
 - `CLAUDE.md`, `.claude/settings.json`, `.claude/skills/raredx-worker` — Claude Code entry points: imports `AGENTS.md`, permission rules, and the shared skill.
 - `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`). User-local rubrics live in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`; seed starters with `python3 scripts/helper.py init-rubric`). `references/compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
 - `scripts/run_og_claims.py` — the multi-kind runner (`claim`, `recheck`, `paper`, `counter`; gives `hunt` back). Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`, default `gemini-4-hydrogen` medium), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
-- `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `check-og`, `stats`.
+- `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `init-rubric`, `check-og`, `stats`.
 - `scripts/og_desk.py` — runs `og --json`, maps its exit codes, ends the run on og's stop answers.
 - `scripts/og_kinds.py`, `scripts/og_claim.py`, `scripts/og_paper.py`, `scripts/og_counter.py` — supported kinds, answer schemas, prompt views, and answer builders (quotes to UTF-8 byte offsets, rd rules, dose guard).
 - `scripts/run_raredx_workflow.py` — Antigravity app `run_workflow` script: batches of up to 3 tasks (`kinds="all"` by default) per fresh agent on the selected model.
@@ -17,7 +17,7 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
 - `scripts/upstream_pin.json` — the og version and rd rules version a person last checked.
 - `state/config.example.json` — template; copy to `state/config.json` (gitignored).
 - `state/run_log.jsonl`, `state/og/` — local run log and held tasks (gitignored).
-- Retired with the old desk, kept for their tests and results: `scripts/run_raredx_cli.py`, `scripts/benchmark.py replay`, the unit commands in `helper.py`.
+- Retired with the old desk, kept only for their unit tests: `scripts/run_raredx_cli.py`, `scripts/benchmark.py replay`, the unit commands in `helper.py`.
 
 ## How to Run
 
@@ -28,7 +28,7 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
    - **Dashboard:** `python3 scripts/dashboard.py --open`.
    - **Antigravity app:** select the model, then *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3`, and `pnp_model="gemini-4-hydrogen-medium"`."*
    - **Interactively, one task at a time:** *"Work 3 claim tasks with the raredx-worker skill."*
-4. Before changing a model, effort or the rubric: `python3 scripts/og_kit.py run --backend <b>` twice, and compare with `docs/RESULTS.md`.
+4. Before changing your model, effort, or private rubric in `state/rubrics/`: run `python3 scripts/og_kit.py run --backend <b>` offline to verify your setup.
 
 ## Checking Status & Credit
 
