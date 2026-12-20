@@ -62,7 +62,8 @@ def build_agy_cmd(agy_bin: str, prompt: str, model: str, effort: str, timeout_s:
 
 def normalize_agy_usage(u: dict) -> dict:
     """agy's usage block onto the run_log keys the Claude reader uses."""
-    u = u or {}
+    if not isinstance(u, dict):
+        return {}
     out = {}
     for src, dst in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"),
                      ("thinking_tokens", "thinking_tokens"), ("cache_read_tokens", "cache_read_tokens"),
@@ -100,9 +101,16 @@ def invoke_agy(agy_bin: str, prompt: str, model: str, effort: str, timeout_s: fl
         env_out = json.loads(proc.stdout)
     except ValueError:
         return "ERROR", (proc.stderr or proc.stdout or "agy printed nothing").strip()[:300], {}, conv_id
+    if not isinstance(env_out, dict):
+        return "ERROR", (proc.stderr or proc.stdout or "agy printed non-object JSON").strip()[:300], {}, conv_id
     status = str(env_out.get("status") or "ERROR").upper()
     reply = str(env_out.get("response") or env_out.get("error") or "").strip()
     if status == "WAITING":  # it asked to use a tool: the reader has none, so this turn has no answer
         status, reply = "ERROR", "agy waited for a tool approval; the reader has no tools"
-    return ("SUCCESS" if status == "SUCCESS" else "ERROR"), reply, normalize_agy_usage(env_out.get("usage")), \
+    if status == "SUCCESS" and proc.returncode != 0:
+        status = "ERROR"
+    out_status = status if status in ("SUCCESS", "TIMEOUT") else "ERROR"
+    if out_status == "ERROR" and not reply:
+        reply = (proc.stderr or f"agy exited with code {proc.returncode}").strip()[:300]
+    return out_status, reply, normalize_agy_usage(env_out.get("usage")), \
         env_out.get("conversation_id") or conv_id

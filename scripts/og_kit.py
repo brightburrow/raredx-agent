@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import sys
 import tempfile
 
@@ -96,23 +97,43 @@ def _as_list(v):
     return v if isinstance(v, list) else ([v] if v else [])
 
 
+def _resolve_rubric_dir(path: str, prefer_cwd: bool = False) -> str:
+    p = os.path.expanduser(str(path or "").strip())
+    if not p or os.path.isabs(p):
+        return p
+    if prefer_cwd and os.path.isdir(p):
+        return os.path.abspath(p)
+    return os.path.join(WORKSPACE, p)
+
+
 def score_paper(gold: dict, answer: dict) -> tuple:
     """A pair found with an accepted relation scores 1, with another relation 0.5; each pair not in gold costs 1.
     Points are that total over the gold pairs, clamped to 0..1 (a wrong pair hurts accuracy on the hub)."""
-    want = {frozenset((g["subject"], g["object"])): g for g in gold["pairs"]}
+    want = {frozenset((g["subject"], g["object"])): g for g in (gold.get("pairs") or [])}
+    allowed = {frozenset(x) for x in (gold.get("allowed") or [])}
     found, wrong, notes = 0.0, 0, []
+    seen = set()
     for p in answer.get("pairs") or []:
-        g = want.get(frozenset((p.get("subject"), p.get("object"))))
+        if not isinstance(p, dict):
+            continue
+        key = frozenset((p.get("subject"), p.get("object")))
+        if key in seen:
+            continue
+        seen.add(key)
+        g = want.get(key)
         if g is None:
-            if frozenset((p.get("subject"), p.get("object"))) in {frozenset(x) for x in gold.get("allowed") or []}:
+            if key in allowed:
                 continue
             wrong += 1
             notes.append(f"extra {p.get('subject')}-{p.get('object')} {p.get('relation')}")
-        elif p.get("relation") in g["relation"]:
+        elif p.get("relation") in _as_list(g.get("relation")):
             found += 1
         else:
             found += 0.5
-            notes.append(f"{p.get('subject')}-{p.get('object')} {p.get('relation')}, gold {g['relation']}")
+            notes.append(f"{p.get('subject')}-{p.get('object')} {p.get('relation')}, gold {g.get('relation')}")
+    if not want:
+        pts = 1.0 if wrong == 0 else 0.0
+        return pts, f"0/0 pairs, {wrong} wrong" + (": " + "; ".join(notes) if notes else "")
     pts = max(0.0, min(1.0, (found - wrong) / len(want)))
     return pts, f"{found:g}/{len(want)} pairs, {wrong} wrong" + (": " + "; ".join(notes) if notes else "")
 
@@ -139,13 +160,13 @@ def score_one(fixture: dict, answer, dropped: bool) -> tuple:
         return 0.0, f"stated {stated}, gold {gold['stated']}"
     if stated != "stated":
         return 1.0, stated
-    if gold.get("relation") and answer.get("relation") not in gold["relation"]:
+    if gold.get("relation") and answer.get("relation") not in _as_list(gold["relation"]):
         return 0.0, f"relation {answer.get('relation')}, gold {gold['relation']}"
-    if gold.get("effect") and answer.get("effect") not in gold["effect"]:
+    if gold.get("effect") and answer.get("effect") not in _as_list(gold["effect"]):
         return 0.5, f"effect {answer.get('effect')}, gold {gold['effect']}"
     if gold.get("direction"):
         got = (answer.get("direction") or {}).get("value")
-        if got != gold["direction"]:
+        if got not in _as_list(gold["direction"]):
             return 0.75, f"direction {got}, gold {gold['direction']}"
     return 1.0, f"{stated}/{answer.get('relation')}/{answer.get('effect')}"
 
@@ -156,9 +177,17 @@ def score(workdir: str) -> dict:
     dropped = {}
     p = os.path.join(workdir, "dropped.jsonl")
     if os.path.exists(p):
-        for line in open(p, encoding="utf-8"):
-            d = json.loads(line)
-            dropped[d["task"]] = d.get("why", "")
+        with open(p, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("task"):
+                    dropped[d["task"]] = d.get("why", "")
     taken = {}
     tp = os.path.join(workdir, "taken.json")
     if os.path.exists(tp):
@@ -167,7 +196,10 @@ def score(workdir: str) -> dict:
     rows, total = [], 0.0
     for tid, fx in index.items():
         sp = os.path.join(workdir, "submitted", tid + ".json")
-        answer = json.load(open(sp, encoding="utf-8"))["answer"] if os.path.exists(sp) else None
+        answer = None
+        if os.path.exists(sp):
+            with open(sp, "r", encoding="utf-8") as f:
+                answer = json.load(f)["answer"]
         pts, why = score_one(fx, answer, tid in dropped)
         if tid in dropped and answer is None and fx["gold"].get("outcome") != "dropped":
             why += f" ({dropped[tid][:80]})"
@@ -184,48 +216,61 @@ def run(args) -> int:
     import run_og_claims
     workdir = args.workdir or tempfile.mkdtemp(prefix="og-kit-")
     only = set(args.only.split(",")) if args.only else None
-    index = build_kit(workdir, args.fixtures, only)
+    index = build_kit(workdir, args.fixtures or FIXTURES, only)
     state = os.path.join(workdir, "state")
     os.makedirs(state, exist_ok=True)
-    helper.STATE_DIR = state
-    helper.RUN_LOG = os.path.join(state, "run_log.jsonl")
-    helper.OG_STATE_DIR = os.path.join(state, "og")
-    og_desk._pace = lambda: (None, None)  # the fake og needs no pacing
-    run_og_claims.STOP_FILE = os.path.join(state, "stop_requested")
-    os.environ["RAREDX_OG"] = os.path.join(HERE, "fake_og.py")
-    os.environ["FAKE_OG_KIT"] = workdir
-    real_cfg = {}
-    src_cfg = getattr(args, "config", "") or run_og_claims.CONFIG_PATH
-    if os.path.exists(src_cfg):
-        with open(src_cfg, "r", encoding="utf-8") as f:
-            real_cfg = json.load(f)
-    elif getattr(args, "config", ""):
-        print(f"No config at {src_cfg}", file=sys.stderr)
-        return 2
-    if args.backend in ("lmstudio", "mtplx") and args.backend not in (real_cfg.get("local_servers") or {}):
-        print(f"Note: no local_servers.{args.backend} in {src_cfg}: using the built-in defaults (pass --config "
-              "with the config that names your server's port and model)", file=sys.stderr)
-    cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing", "gemini_handoff", "rubric_dir", "omit_note") if k in real_cfg}
-    cfg.update({"owner_approved": True, "max_units_per_run": len(index)})  # offline: no hub, nothing handed in
-    cfg_path = os.path.join(state, "config.json")
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f)
-    argv = ["--config", cfg_path, "--backend", args.backend]
-    for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
-                    ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", "")),
-                    ("--gemini-handoff-bin", getattr(args, "gemini_handoff_bin", "")),
-                    ("--handoff-mode", getattr(args, "handoff_mode", "")),
-                    ("--rubric-dir", getattr(args, "rubric_dir", ""))):
-        if v:
-            argv += [flag, v]
-    if getattr(args, "no_note", False):
-        argv.append("--no-note")
-    if getattr(args, "workers", 1) and int(args.workers) > 1:
-        argv += ["--workers", str(int(args.workers))]
-    print(f"Kit folder: {workdir} ({len(index)} tasks)")
-    rc = run_og_claims.main(argv)
-    report(workdir)
-    return rc
+    saved_globals = (helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR, og_desk._pace, run_og_claims.STOP_FILE)
+    saved_env = {k: os.environ.get(k) for k in ("RAREDX_OG", "FAKE_OG_KIT")}
+    try:
+        helper.STATE_DIR = state
+        helper.RUN_LOG = os.path.join(state, "run_log.jsonl")
+        helper.OG_STATE_DIR = os.path.join(state, "og")
+        og_desk._pace = lambda: (None, None)  # the fake og needs no pacing
+        run_og_claims.STOP_FILE = os.path.join(state, "stop_requested")
+        os.environ["RAREDX_OG"] = os.path.join(HERE, "fake_og.py")
+        os.environ["FAKE_OG_KIT"] = workdir
+        real_cfg = {}
+        src_cfg = getattr(args, "config", "") or run_og_claims.CONFIG_PATH
+        if os.path.exists(src_cfg):
+            with open(src_cfg, "r", encoding="utf-8") as f:
+                real_cfg = json.load(f)
+        elif getattr(args, "config", ""):
+            print(f"No config at {src_cfg}", file=sys.stderr)
+            return 2
+        if args.backend in ("lmstudio", "mtplx") and args.backend not in (real_cfg.get("local_servers") or {}):
+            print(f"Note: no local_servers.{args.backend} in {src_cfg}: using the built-in defaults (pass --config "
+                  "with the config that names your server's port and model)", file=sys.stderr)
+        cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing", "gemini_handoff", "rubric_dir", "omit_note") if k in real_cfg}
+        if cfg.get("rubric_dir"):
+            cfg["rubric_dir"] = _resolve_rubric_dir(cfg["rubric_dir"], prefer_cwd=False)
+        cfg.update({"owner_approved": True, "max_units_per_run": len(index)})  # offline: no hub, nothing handed in
+        cfg_path = os.path.join(state, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        rubric_arg = _resolve_rubric_dir(getattr(args, "rubric_dir", ""), prefer_cwd=True) if getattr(args, "rubric_dir", "") else ""
+        argv = ["--config", cfg_path, "--backend", args.backend]
+        for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
+                        ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", "")),
+                        ("--gemini-handoff-bin", getattr(args, "gemini_handoff_bin", "")),
+                        ("--handoff-mode", getattr(args, "handoff_mode", "")),
+                        ("--rubric-dir", rubric_arg)):
+            if v:
+                argv += [flag, v]
+        if getattr(args, "no_note", False):
+            argv.append("--no-note")
+        if getattr(args, "workers", 1) and int(args.workers) > 1:
+            argv += ["--workers", str(int(args.workers))]
+        print(f"Kit folder: {workdir} ({len(index)} tasks)")
+        rc = run_og_claims.main(argv)
+        report(workdir)
+        return rc
+    finally:
+        (helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR, og_desk._pace, run_og_claims.STOP_FILE) = saved_globals
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def report(workdir: str) -> None:
@@ -244,10 +289,17 @@ def report(workdir: str) -> None:
     usage = {"cost_usd": 0.0, "total_tokens": 0}
     log = os.path.join(workdir, "state", "run_log.jsonl")
     if os.path.exists(log):
-        for line in open(log, encoding="utf-8"):
-            u = json.loads(line).get("usage") or {}
-            usage["cost_usd"] += float(u.get("cost_usd") or 0)
-            usage["total_tokens"] += int(u.get("total_tokens") or 0)
+        with open(log, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    u = json.loads(line).get("usage") or {}
+                except ValueError:
+                    continue
+                usage["cost_usd"] += float(u.get("cost_usd") or 0)
+                usage["total_tokens"] += int(u.get("total_tokens") or 0)
     print(f"USAGE tokens={usage['total_tokens']} cost_usd={usage['cost_usd']:.4f}")
 
 
@@ -277,23 +329,32 @@ def plain(args) -> int:
     shutil.copy(os.path.join(WORKSPACE, "kit", "og_claims", "cause-claim.json"), os.path.join(sandbox, "cause-claim.json"))
     shim = os.path.join(sandbox, "bin", "og")
     with open(shim, "w", encoding="utf-8") as f:
-        f.write('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (sys.executable, os.path.join(HERE, "fake_og.py")))
+        f.write('#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(sys.executable), shlex.quote(os.path.join(HERE, "fake_og.py"))))
     os.chmod(shim, 0o755)
     claude_bin = args.claude_bin or shutil.which("claude") or os.path.join(WORKSPACE, "state", "bin", "claude")
-    if not (shutil.which(claude_bin) or os.access(claude_bin, os.X_OK)):
+    if not (shutil.which(claude_bin) or (os.path.isfile(claude_bin) and os.access(claude_bin, os.X_OK))):
         print("claude not found (PATH or state/bin)", file=sys.stderr)
         return 2
-    os.environ["FAKE_OG_KIT"] = workdir
-    os.environ["PATH"] = os.path.join(sandbox, "bin") + os.pathsep + os.environ.get("PATH", "")
-    model = claude_cli.resolve_model(args.model or "claude-sonnet-5-5")
-    os.environ["OG_MODEL"] = model
-    allowed = ["Bash(og *)", "Bash(python3 *)", "Bash(cat *)", "Bash(ls *)", "Read", "Write", "Edit", "Glob", "Grep"]
-    print(f"Kit folder: {workdir} ({len(index)} tasks); plain agent {model} at {args.effort or 'medium'}")
-    import time
-    t0 = time.time()
-    status, reply, usage, _ = claude_cli.invoke_claude(claude_bin, PLAIN_PROMPT, model, args.effort or "medium", "",
-                                                       allowed, [], sandbox, claude_cli.parse_timeout_s(args.timeout or "60m"))
-    wall = time.time() - t0
+    saved_env = {k: os.environ.get(k) for k in ("FAKE_OG_KIT", "PATH", "OG_MODEL")}
+    try:
+        os.environ["FAKE_OG_KIT"] = workdir
+        os.environ["PATH"] = os.path.join(sandbox, "bin") + os.pathsep + os.environ.get("PATH", "")
+        model = claude_cli.resolve_model(args.model or "claude-sonnet-5-5")
+        os.environ["OG_MODEL"] = model
+        allowed = ["Bash(og *)", "Bash(python3 *)", "Bash(cat *)", "Bash(ls *)", "Read", "Write", "Edit", "Glob", "Grep"]
+        print(f"Kit folder: {workdir} ({len(index)} tasks); plain agent {model} at {args.effort or 'medium'}")
+        import time
+        t0 = time.time()
+        status, reply, usage, _ = claude_cli.invoke_claude(claude_bin, PLAIN_PROMPT, model, args.effort or "medium", "",
+                                                           allowed, [], sandbox, claude_cli.parse_timeout_s(args.timeout or "60m"),
+                                                           bare_context=True)
+        wall = time.time() - t0
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     with open(os.path.join(workdir, "plain-usage.json"), "w", encoding="utf-8") as f:
         json.dump({"status": status, "wall_s": round(wall, 1), "usage": usage, "reply": reply[:4000]}, f, indent=1)
     print(f"PLAIN status={status} wall={wall:.0f}s")
@@ -329,7 +390,7 @@ def main(argv=None) -> int:
     pr.add_argument("--timeout", default="")
     pr.add_argument("--only", default="", help="Comma-separated fixture ids")
     pr.add_argument("--workdir", default="")
-    pr.add_argument("--fixtures", default=FIXTURES)
+    pr.add_argument("--fixtures", default=None)
     pr.add_argument("--kinds", action="store_true", help="Use the recheck, paper and counter tasks "
                                                          "(kit/og_kinds/fixtures.json) instead of the claim tasks")
     pp = sub.add_parser("plain", help="Baseline: one plain Claude Code agent with only og, the rd rules and the schema")
@@ -349,8 +410,10 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "plain":
         return plain(args)
-    if args.kinds:
-        args.fixtures = KINDS_FIXTURES
+    if args.kinds and args.fixtures is not None:
+        ap.error("cannot combine --kinds with an explicit --fixtures path")
+    if args.fixtures is None:
+        args.fixtures = KINDS_FIXTURES if args.kinds else FIXTURES
     return run(args)
 
 

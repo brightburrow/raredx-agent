@@ -131,11 +131,34 @@ class TestSkipGivenBack(unittest.TestCase):
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "f", "action": "released", "reason": "lease too short to read"},
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "h", "action": "released", "reason": "lease nearly over"},
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "g", "action": "released", "reason": "stopped from the dashboard (dashboard_stop_now)"},
+                {"at": iso(datetime.timedelta(hours=1)), "unit": "i", "action": "released", "reason": "transient: og show failed (door-unreachable: blip)"},
                 {"at": iso(datetime.timedelta(hours=1)), "unit": "d", "action": "submitted", "reason": "x"}]
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
             f.write("\n".join(json.dumps(r) for r in rows) + "\n")
         self.assertEqual(roc.recently_given_back(24, f.name), {"a"})
         os.unlink(f.name)
+
+    def test_take_next_wakes_immediately_when_stop_event_set(self):
+        import threading
+        import time
+        import run_og_claims as roc
+        ev = threading.Event()
+        err = og_desk.DoorClosed("door-unreachable", "blip", "", 5, {})
+        saved_waits = roc.RETRY_WAITS_S
+        roc.RETRY_WAITS_S = (30,)
+        t = threading.Timer(0.08, ev.set)
+        t.start()
+        t0 = time.monotonic()
+        try:
+            with mock.patch.object(roc.helper, "og_take_task", side_effect=err), \
+                 mock.patch.object(roc, "take_from_board", return_value=None):
+                res = roc.take_next("m", "", 0, log=lambda *_: None, stop_event=ev)
+        finally:
+            t.cancel()
+            roc.RETRY_WAITS_S = saved_waits
+        elapsed = time.monotonic() - t0
+        self.assertIsNone(res)
+        self.assertLess(elapsed, 2.0)
 
     def test_board_leaves_out_excluded_tasks(self):
         import run_og_claims as roc

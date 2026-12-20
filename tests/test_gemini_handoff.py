@@ -36,7 +36,14 @@ class TestGeminiHandoffAdapter(unittest.TestCase):
                          ("gemini-4-hydrogen", "Hydrogen", "low", "gemini-4-hydrogen-low"))
         r3 = gh.normalize_route("Neon", "high", "task")
         self.assertEqual((r3["model"], r3["web_model"], r3["effort"], r3["mode"], r3["pnp_model"]),
-                         ("gemini-4-neon", "Neon", "high", "task", "gemini-4-neon-high"))
+                         ("gemini-4-neon", "Neon", "", "task", "gemini-4-neon"))
+        r4 = gh.normalize_route("Neon", "high", "chat")
+        self.assertEqual((r4["model"], r4["web_model"], r4["effort"], r4["mode"], r4["pnp_model"]),
+                         ("gemini-4-neon", "Neon", "high", "chat", "gemini-4-neon-high"))
+        with self.assertRaises(ValueError):
+            gh.normalize_route("gemini-4-hydrogen", "xhigh", "chat")
+        with self.assertRaises(ValueError):
+            gh.normalize_route("gemini-4-hydrogen-xhigh", "", "chat")
         self.assertEqual(roc.claim_route({}, "gemini-handoff")["pnp_model"], "gemini-4-hydrogen-medium")
 
     def test_discovery_reads_skill_manifest_and_returns_empty_when_missing(self):
@@ -72,19 +79,26 @@ class TestGeminiHandoffAdapter(unittest.TestCase):
         self.assertIn("--new-tab", cmd)
         self.assertIn("--no-notify", cmd)
         self.assertIn("--json", cmd)
+        cmd_task = gh.build_ask_cmd("/tmp/gemini_handoff.py", "/tmp/work/prompt.md", "/tmp/work",
+                                    "raredx:abc:1", "Neon", "high", "task", 240)
+        self.assertNotIn("--thinking", cmd_task)
 
     def test_invoke_handles_ok_human_gate_and_rate_limit(self):
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "fake_handoff.py")
             with open(fake, "w", encoding="utf-8") as f:
                 f.write(
-                    "import json, sys\n"
+                    "import json, os, sys\n"
                     "p = sys.argv[sys.argv.index('--prompt-file') + 1]\n"
-                    "txt = open(p).read()\n"
+                    "root = sys.argv[sys.argv.index('--allowed-root') + 1]\n"
+                    "assert os.path.isabs(p) and os.path.isabs(root), (p, root)\n"
+                    "txt = open(p, encoding='utf-8').read()\n"
                     "if 'CAPTCHA' in txt:\n"
                     "    print(json.dumps({'ok': False, 'error': 'captcha needed'})); sys.exit(10)\n"
                     "if 'LIMIT' in txt:\n"
                     "    print(json.dumps({'ok': False, 'error': 'rate limit'})); sys.exit(12)\n"
+                    "if 'SECRET' in txt:\n"
+                    "    print(json.dumps({'ok': False, 'error': 'prompt contained secret'})); sys.exit(15)\n"
                     "print(json.dumps({'ok': True, 'reply': '{\"stated\":\"not_stated\"}', 'tab_id': 'T1', 'active_model': 'Hydrogen'}))\n"
                 )
             route = gh.normalize_route("gemini-4-hydrogen", "medium", "chat")
@@ -92,12 +106,43 @@ class TestGeminiHandoffAdapter(unittest.TestCase):
             st, rep, usage, meta = gh.invoke_handoff(fake, "hello", cwd, "raredx:1", route, 30, first=True)
             self.assertEqual((st, rep, meta["tab_id"]), ("SUCCESS", '{"stated":"not_stated"}', "T1"))
             self.assertEqual(usage["models"], ["gemini-4-hydrogen-medium"])
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(cwd, "prompt.md")).st_mode), 0o600)
             st2, err2, _, _ = gh.invoke_handoff(fake, "CAPTCHA", cwd, "raredx:1", route, 30, first=True)
             self.assertEqual(st2, "HUMAN_GATE")
             self.assertIn("captcha", err2)
             st3, err3, _, _ = gh.invoke_handoff(fake, "LIMIT", cwd, "raredx:1", route, 30, first=True)
             self.assertEqual(st3, "RATE_LIMIT")
             self.assertIn("rate limit", err3)
+            # EXIT_SECRET_BLOCKED (15) must map to HUMAN_GATE (halts run) instead of generic ERROR
+            st4, err4, _, _ = gh.invoke_handoff(fake, "SECRET", cwd, "raredx:1", route, 30, first=True)
+            self.assertEqual(st4, "HUMAN_GATE")
+            self.assertIn("secret", err4.lower())
+            # Relative cwd resolves to absolute paths for --prompt-file and --allowed-root
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(d)
+                st5, rep5, _, _ = gh.invoke_handoff(fake, "relative path test", "rel_sub", "raredx:2", route, 30, first=True)
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual((st5, rep5), ("SUCCESS", '{"stated":"not_stated"}'))
+
+    def test_configured_port_rejects_bool_and_out_of_range_values(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(gh.configured_port(True, home=home), gh.DEFAULT_PORT)
+            self.assertEqual(gh.configured_port(False, home=home), gh.DEFAULT_PORT)
+            self.assertEqual(gh.configured_port(0, home=home), gh.DEFAULT_PORT)
+            self.assertEqual(gh.configured_port(-5, home=home), gh.DEFAULT_PORT)
+            self.assertEqual(gh.configured_port(70000, home=home), gh.DEFAULT_PORT)
+            self.assertEqual(gh.configured_port(9333, home=home), 9333)
+            self.assertEqual(gh.configured_port("9334", home=home), 9334)
+            cfg_dir = os.path.join(home, ".config", "agy-gemini-handoff")
+            os.makedirs(cfg_dir)
+            with open(os.path.join(cfg_dir, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"port": True}, f)
+            self.assertEqual(gh.configured_port(None, home=home), gh.DEFAULT_PORT)
+            with open(os.path.join(cfg_dir, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"port": 9444}, f)
+            self.assertEqual(gh.configured_port(None, home=home), 9444)
 
     def test_close_tab_safe_never_closes_last_tab(self):
         pages = [{"id": "BASE", "type": "page"}, {"id": "TASK1", "type": "page"}]

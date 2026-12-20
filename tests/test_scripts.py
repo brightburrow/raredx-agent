@@ -5,11 +5,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+import agy_cli  # noqa: E402
 import benchmark  # noqa: E402
+import claude_cli  # noqa: E402
 import helper  # noqa: E402
 import run_raredx_cli  # noqa: E402
 
@@ -358,6 +361,133 @@ class TestBenchmark(unittest.TestCase):
             self.assertEqual(res["extract_mean_pair_f1"], 1.0)
             self.assertEqual(res["extract_mean_field_acc"], 0.8)
             self.assertIn("not ground-truth", res["note"])
+
+    def test_run_log_respects_num_turns_zero_cost_local_models_and_malformed_jsonl(self):
+        with tempfile.TemporaryDirectory() as td:
+            rl = os.path.join(td, "run_log.jsonl")
+            with open(rl, "w", encoding="utf-8") as f:
+                f.write("{truncated json line\n")
+                f.write(json.dumps({
+                    "unit": "U-1", "action": "submitted", "model": "qwen3.6-27b",
+                    "usage": {"input_tokens": 5000, "cache_read_tokens": 0, "output_tokens": 500, "cost_usd": 0.0, "num_turns": 2},
+                }) + "\n")
+                f.write(json.dumps({
+                    "unit": "U-2", "action": "submitted", "model": "qwen3.6-27b",
+                    "usage": {"input_tokens": 2000, "cache_read_tokens": 0, "output_tokens": 300, "cost_usd": 0.0, "num_turns": 3},
+                }) + "\n")
+            proc = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "scripts", "benchmark.py"), "tokens", "--run-log", rl, "--verbose"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["totals"]["turns"], 5)
+            self.assertEqual([item["turns"] for item in data["items"]], [2, 3])
+            self.assertEqual(data["totals"]["est_api_usd"], 0.0)
+            self.assertNotIn("Unknown model(s)", proc.stderr)
+            self.assertNotIn("unknown_model_pricing_fallback", data)
+
+    def test_parse_transcript_skips_malformed_jsonl_and_task_log_uses_last_submitted(self):
+        with tempfile.TemporaryDirectory() as td:
+            tr = os.path.join(td, "t.jsonl")
+            with open(tr, "w", encoding="utf-8") as f:
+                f.write("{broken\n")
+                f.write(json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon", "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10}) + "\n")
+            parsed = benchmark.parse_transcript(tr)
+            self.assertEqual(parsed["turns"], 1)
+            self.assertEqual(parsed["uncached_input_tokens"], 100)
+
+            tl = os.path.join(td, "task.log")
+            with open(tl, "w", encoding="utf-8") as f:
+                f.write('progress: {"submitted": 2}\n')
+                f.write('final: {"submitted": 5}\n')
+            proc = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "scripts", "benchmark.py"), "tokens", tr, "--task-log", tl],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["units_denominator"], 5)
+
+    def test_score_extract_and_review_tolerate_missing_keys(self):
+        sc_e = benchmark.score_extract({"claims": [{"relation": "causes"}]}, {"claims": [{"subject": "S1", "object": "O1"}]})
+        self.assertEqual(sc_e["pair_f1"], 0.0)
+        sc_r = benchmark.score_review({"verdicts": [{"choice": "a"}, {"slot": "s1"}]},
+                                      {"verdicts": [{"slot": "s1", "choice": "a"}]})
+        self.assertEqual(sc_r["slot_acc"], 0.0)
+
+
+class TestClaudeAndAgyCli(unittest.TestCase):
+    def test_is_claude_model_is_case_insensitive(self):
+        self.assertTrue(claude_cli.is_claude_model("CLAUDE-SONNET-5-5"))
+        self.assertTrue(claude_cli.is_claude_model("Claude-Opus-5-5"))
+        self.assertTrue(claude_cli.is_claude_model("SONNET"))
+        self.assertFalse(claude_cli.is_claude_model("gemini-4-neon"))
+
+    def test_merge_claude_usage_handles_missing_cost_and_preserves_models(self):
+        first = {"input_tokens": 1000, "cache_read_tokens": 2000, "output_tokens": 100,
+                 "cost_usd": 0.01, "models": ["claude-sonnet-5-5"]}
+        # Cumulative turn 2 omitting cost_usd and models must not double-count or drop models/cost
+        cum_no_cost = {"input_tokens": 1500, "cache_read_tokens": 3000, "output_tokens": 160}
+        merged = claude_cli.merge_claude_usage(first, cum_no_cost)
+        self.assertEqual(merged["input_tokens"], 1500)
+        self.assertEqual(merged["cache_read_tokens"], 3000)
+        self.assertEqual(merged["output_tokens"], 160)
+        self.assertEqual(merged["cost_usd"], 0.01)
+        self.assertEqual(merged["models"], ["claude-sonnet-5-5"])
+
+        # Cumulative turn 2 with cost_usd=0.0 must also not double-count
+        cum_zero_cost = {"input_tokens": 1500, "cache_read_tokens": 3000, "output_tokens": 160, "cost_usd": 0.0}
+        merged_zero = claude_cli.merge_claude_usage(first, cum_zero_cost)
+        self.assertEqual(merged_zero["input_tokens"], 1500)
+        self.assertEqual(merged_zero["cost_usd"], 0.01)
+
+        # Cumulative turn 2 with cost_usd present but models omitted preserves models from turn 1
+        cum_with_cost = {"input_tokens": 1500, "cache_read_tokens": 3000, "output_tokens": 160, "cost_usd": 0.02}
+        merged_cost = claude_cli.merge_claude_usage(first, cum_with_cost)
+        self.assertEqual(merged_cost["cost_usd"], 0.02)
+        self.assertEqual(merged_cost["models"], ["claude-sonnet-5-5"])
+
+    def test_invoke_claude_checks_dict_returncode_and_devnull_stdin(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(kw)
+            return subprocess.CompletedProcess(cmd, 0, "[]", "")
+
+        with mock.patch.object(claude_cli.subprocess, "run", side_effect=fake_run):
+            st, _, _, _ = claude_cli.invoke_claude("claude", "p", "sonnet", "low", "", [], [], ".", 10)
+        self.assertEqual(st, "ERROR")
+        self.assertEqual(calls[0]["stdin"], subprocess.DEVNULL)
+
+        # Non-zero exit code must not report SUCCESS even if JSON says subtype=success
+        ok_json = json.dumps({"subtype": "success", "is_error": False, "result": "ok"})
+        with mock.patch.object(claude_cli.subprocess, "run",
+                               return_value=subprocess.CompletedProcess(["claude"], 1, ok_json, "boom")):
+            st, _, _, _ = claude_cli.invoke_claude("claude", "p", "sonnet", "low", "", [], [], ".", 10)
+        self.assertEqual(st, "ERROR")
+
+    def test_invoke_agy_checks_dict_returncode_and_preserves_timeout(self):
+        with mock.patch.object(agy_cli.subprocess, "run",
+                               return_value=subprocess.CompletedProcess(["agy"], 0, "[]", "")):
+            st, _, _, _ = agy_cli.invoke_agy("agy", "p", "gemini-4-hydrogen", "medium", 30, ".")
+        self.assertEqual(st, "ERROR")
+
+        ok_json = json.dumps({"status": "SUCCESS", "response": "ok"})
+        with mock.patch.object(agy_cli.subprocess, "run",
+                               return_value=subprocess.CompletedProcess(["agy"], 1, ok_json, "err")):
+            st, _, _, _ = agy_cli.invoke_agy("agy", "p", "gemini-4-hydrogen", "medium", 30, ".")
+        self.assertEqual(st, "ERROR")
+
+        to_json = json.dumps({"status": "TIMEOUT", "error": "print timeout exceeded"})
+        for rc in (0, 1):
+            with mock.patch.object(agy_cli.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess(["agy"], rc, to_json, "")):
+                st, rep, _, _ = agy_cli.invoke_agy("agy", "p", "gemini-4-hydrogen", "medium", 30, ".")
+            self.assertEqual(st, "TIMEOUT")
+            self.assertIn("timeout", rep.lower())
 
 
 if __name__ == "__main__":

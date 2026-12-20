@@ -15,6 +15,7 @@ rebuilds and checks the answer itself, and alone submits or releases.
 """
 
 import glob
+import http.client
 import ipaddress
 import json
 import os
@@ -133,6 +134,13 @@ def server_settings(cfg: dict, backend: str) -> dict:
     """The preset for this backend, overlaid with state/config.json `local_servers.<backend>`."""
     preset = PRESETS[backend]
     over = ((cfg or {}).get("local_servers") or {}).get(backend) or {}
+    raw_launch = over.get("launch")
+    if raw_launch is None:
+        launch = []
+    elif isinstance(raw_launch, (list, tuple)):
+        launch = [str(a) for a in raw_launch if str(a)]
+    else:
+        raise LocalServerError(f"local_servers.{backend}.launch must be a list of arguments, not {type(raw_launch).__name__}")
     out = {
         "base_url": str(over.get("base_url") or preset["base_url"]).rstrip("/"),
         "model": str(over.get("model") if over.get("model") is not None else preset["model"]).strip(),
@@ -141,7 +149,7 @@ def server_settings(cfg: dict, backend: str) -> dict:
         "max_tokens": int(over.get("max_tokens") or DEFAULT_MAX_TOKENS),
         "temperature": over.get("temperature"),
         "api_key_env": str(over.get("api_key_env") or "").strip(),
-        "launch": [str(a) for a in (over.get("launch") or []) if str(a)],
+        "launch": launch,
         "launch_wait_s": int(over.get("launch_wait_s") or DEFAULT_LAUNCH_WAIT_S),
     }
     return out
@@ -231,7 +239,7 @@ def http_json(url: str, payload=None, api_key: str = "", timeout: float = 30.0) 
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace") if exc.fp else ""
         raise LocalServerError(f"HTTP {exc.code} from {url}: {body[:300]}", exc.code, body) from None
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, TimeoutError) or "timed out" in str(reason):
             raise LocalServerError(f"timeout after {int(timeout)}s waiting for {url}", 0, "timeout") from None
@@ -258,18 +266,16 @@ def detect_served_model(backend: str, base_url: str, api_key: str = "", timeout:
         root = base_url[:-3] if base_url.endswith("/v1") else base_url
         try:
             out = http_json(f"{root}/api/v0/models", api_key=api_key, timeout=timeout)
-            loaded = [str(m.get("id")) for m in out.get("data") or []
+        except LocalServerError as exc:
+            if not exc.status:
+                raise
+        else:
+            loaded = [str(m.get("id")) for m in (out.get("data") or [] if isinstance(out, dict) else [])
                       if isinstance(m, dict) and m.get("id") and m.get("state") == "loaded"
                       and m.get("type") in ("llm", "vlm")]
             if len(loaded) > 1:
                 raise AmbiguousModel(loaded)
-            if loaded:
-                return loaded[0]
-        except AmbiguousModel:
-            raise
-        except LocalServerError as exc:
-            if not exc.status:
-                raise
+            return loaded[0] if loaded else ""
     ids = list_models(base_url, api_key, timeout)
     return ids[0] if ids else ""
 
@@ -334,7 +340,9 @@ def make_tool_runner(uid: str, draft_path: str, run_helper):
             names = args.get("names")
             if isinstance(names, str):
                 names = [names]
-            names = [str(n).strip()[:200] for n in (names or []) if str(n).strip()][:25]
+            elif not isinstance(names, (list, tuple)):
+                return "ERROR: names must be a list of strings.", False
+            names = [n.strip()[:200] for n in names if isinstance(n, str) and n.strip()][:25]
             if not names:
                 return "ERROR: give at least one name.", False
             # `--` keeps a name that starts with '-' from being read as an option
@@ -359,13 +367,19 @@ def make_tool_runner(uid: str, draft_path: str, run_helper):
 
 # ----------------------------------------------------------------------------- the loop
 
-_THINK = re.compile(r"<think>.*?</think>", re.S)
+_THINK_CLOSED = re.compile(r"<(think|thought)>.*?</\1>", re.I | re.S)
+_THINK_CLOSE = re.compile(r"</(?:think|thought)>", re.I)
+_THINK_UNCLOSED = re.compile(r"<(?:think|thought)>.*$", re.I | re.S)
 
 
 def strip_thinking(text: str) -> str:
-    text = _THINK.sub("", text or "")
-    if "</think>" in text:  # an opening tag the template already sent
-        text = text.split("</think>", 1)[1]
+    text = _THINK_CLOSED.sub("", text or "")
+    last_close = None
+    for m in _THINK_CLOSE.finditer(text):
+        last_close = m
+    if last_close is not None:  # an opening tag the template already sent (or extra closing tags)
+        text = text[last_close.end():]
+    text = _THINK_UNCLOSED.sub("", text)
     return text.strip()
 
 
@@ -441,8 +455,12 @@ def chat(*, base_url: str, model: str, messages: list, effort: str = "", max_tok
                 send_effort = False
                 continue
             return ("TIMEOUT" if exc.body == "timeout" else "ERROR"), str(exc)[:300], usage, messages
-        usage = add_usage(usage, resp.get("usage") or {}, str(resp.get("model") or ""))
+        if not isinstance(resp, dict):
+            return "ERROR", f"unexpected non-object JSON response: {str(resp)[:200]}", usage, messages
         choices = resp.get("choices") or []
+        if resp.get("error") and not choices:
+            return "ERROR", str(resp["error"])[:300], usage, messages
+        usage = add_usage(usage, resp.get("usage") or {}, str(resp.get("model") or ""))
         msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else None) or {}
         content = strip_thinking(msg.get("content") or "")
         messages.append({"role": "assistant", "content": content})
@@ -490,8 +508,12 @@ def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, s
             if exc.body == "timeout":
                 return "TIMEOUT", str(exc), usage, messages
             return "ERROR", str(exc)[:300], usage, messages
-        usage = add_usage(usage, resp.get("usage") or {}, str(resp.get("model") or ""))
+        if not isinstance(resp, dict):
+            return "ERROR", f"unexpected non-object JSON response: {str(resp)[:200]}", usage, messages
         choices = resp.get("choices") or []
+        if resp.get("error") and not choices:
+            return "ERROR", str(resp["error"])[:300], usage, messages
+        usage = add_usage(usage, resp.get("usage") or {}, str(resp.get("model") or ""))
         msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else None) or {}
         content = strip_thinking(msg.get("content") or "")
         tool_calls = [tc for tc in (msg.get("tool_calls") or []) if isinstance(tc, dict)]
@@ -505,11 +527,11 @@ def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, s
                 messages.append({"role": "tool", "tool_call_id": str(tc.get("id") or f"call_{n}"), "content": text})
             continue
         messages.append({"role": "assistant", "content": content})
+        if built_ok:
+            return "SUCCESS", "DONE", usage, messages
         release = re.search(r"(?m)^\s*RELEASE:\s*(.*)$", content)
         if release:
             return "SUCCESS", "RELEASE:" + release.group(1).strip()[:200], usage, messages
-        if built_ok:
-            return "SUCCESS", "DONE", usage, messages
         if nudges >= 2:
             return "SUCCESS", content[:300], usage, messages
         nudges += 1
@@ -547,16 +569,34 @@ def find_lmstudio_llama_server(home: str = "") -> str:
     return max(found, key=_backend_version_key) if found else ""
 
 
+def _expand_arg_tilde(arg: str) -> str:
+    if arg.startswith("~"):
+        return os.path.expanduser(arg)
+    if "=" in arg:
+        k, v = arg.split("=", 1)
+        if v.startswith("~"):
+            return f"{k}={os.path.expanduser(v)}"
+    return arg
+
+
 def launch_argv(settings: dict, home: str = "") -> list:
     """The `launch` command from config, with ~ and {lmstudio_llama_server} filled in ([] when none is set)."""
+    raw_launch = settings.get("launch")
+    if raw_launch is None:
+        return []
+    if not isinstance(raw_launch, (list, tuple)):
+        raise LocalServerError(f"launch must be a list of arguments, not {type(raw_launch).__name__}")
     out = []
-    for a in settings.get("launch") or []:
+    for a in raw_launch:
+        a = str(a)
+        if not a:
+            continue
         if a == LMSTUDIO_LLAMA_SERVER:
             a = find_lmstudio_llama_server(home)
             if not a:
                 raise LocalServerError("launch names {lmstudio_llama_server}, but no llama-server was found under "
                                        "~/.lmstudio/extensions/backends (is LM Studio installed?)")
-        out.append(os.path.expanduser(a) if a.startswith("~") else a)
+        out.append(_expand_arg_tilde(a))
     return out
 
 

@@ -1,14 +1,18 @@
 """The offline claim kit: fake_og.py speaks og's --json protocol, and og_kit scores hand-ins. A scripted reader
 stands in for the model, so this runs the whole runner path (take, build, check, submit, drop) with no network."""
 
+import concurrent.futures
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
@@ -179,6 +183,239 @@ class TestKit(unittest.TestCase):
         drop = {"gold": {"outcome": "dropped", "stated": ["not_stated"]}}
         self.assertEqual(og_kit.score_one(drop, None, True)[0], 1.0)
         self.assertEqual(og_kit.score_one(drop, {"stated": "not_stated"}, False)[0], 0.5)
+
+    def test_score_one_string_gold_never_matches_substrings(self):
+        fx = {"gold": {"stated": "stated", "relation": "treats", "effect": "positive", "direction": "loss_of_function"}}
+        self.assertEqual(og_kit.score_one(fx, {"stated": "stated", "relation": "at", "effect": "positive"}, False)[0], 0.0)
+        self.assertEqual(og_kit.score_one(fx, {"stated": "stated", "relation": "treats", "effect": "pos"}, False)[0], 0.5)
+        self.assertEqual(
+            og_kit.score_one(fx, {"stated": "stated", "relation": "treats", "effect": "positive",
+                                  "direction": {"value": "loss_of_function"}}, False)[0],
+            1.0,
+        )
+
+    def test_score_paper_deduplicates_pairs_wraps_relation_and_handles_empty_gold(self):
+        gold = {"pairs": [
+            {"subject": "A", "object": "B", "relation": "treats"},
+            {"subject": "C", "object": "D", "relation": ["causes"]},
+        ]}
+        # Duplicate pair cannot game score to 1.0
+        pts, _ = og_kit.score_paper(gold, {"pairs": [
+            {"subject": "A", "object": "B", "relation": "treats"},
+            {"subject": "A", "object": "B", "relation": "treats"},
+        ]})
+        self.assertEqual(pts, 0.5)
+        # String relation in gold must not match substring "at"
+        pts_sub, _ = og_kit.score_paper(gold, {"pairs": [
+            {"subject": "A", "object": "B", "relation": "at"},
+        ]})
+        self.assertEqual(pts_sub, 0.25)  # 0.5 / 2 (wrong relation, not full match)
+        # Empty gold pairs must not raise ZeroDivisionError
+        self.assertEqual(og_kit.score_paper({"pairs": []}, {"pairs": []})[0], 1.0)
+        self.assertEqual(og_kit.score_paper({"pairs": []}, {"pairs": [{"subject": "X", "object": "Y", "relation": "causes"}]})[0], 0.0)
+
+    def test_cannot_combine_kinds_and_explicit_fixtures(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                og_kit.main(["run", "--kinds", "--fixtures", og_kit.FIXTURES])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_run_restores_globals_and_env_on_exception_and_resolves_relative_rubric_dir(self):
+        work = tempfile.mkdtemp()
+        cfg_file = os.path.join(work, "cfg.json")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"rubric_dir": "state/rubrics"}, f)
+        orig_state, orig_run_log, orig_og_dir = helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR
+        orig_pace, orig_stop = og_desk._pace, run_og_claims.STOP_FILE
+        orig_og, orig_kit = os.environ.get("RAREDX_OG"), os.environ.get("FAKE_OG_KIT")
+        seen_argv = []
+
+        def boom(argv):
+            seen_argv.extend(argv)
+            raise RuntimeError("simulated failure")
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tempfile.gettempdir())
+            with mock.patch.object(run_og_claims, "main", side_effect=boom), redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    og_kit.main(["run", "--workdir", work, "--only", "lof-causes", "--config", cfg_file,
+                                 "--rubric-dir", "state/rubrics"])
+        finally:
+            os.chdir(old_cwd)
+        self.assertEqual((helper.STATE_DIR, helper.RUN_LOG, helper.OG_STATE_DIR), (orig_state, orig_run_log, orig_og_dir))
+        self.assertIs(og_desk._pace, orig_pace)
+        self.assertEqual(run_og_claims.STOP_FILE, orig_stop)
+        self.assertEqual(os.environ.get("RAREDX_OG"), orig_og)
+        self.assertEqual(os.environ.get("FAKE_OG_KIT"), orig_kit)
+        # Written config and forwarded --rubric-dir both resolved relative path against WORKSPACE
+        with open(os.path.join(work, "state", "config.json"), encoding="utf-8") as f:
+            written_cfg = json.load(f)
+        expected_rubric = os.path.join(og_kit.WORKSPACE, "state", "rubrics")
+        self.assertEqual(written_cfg["rubric_dir"], expected_rubric)
+        self.assertEqual(seen_argv[seen_argv.index("--rubric-dir") + 1], expected_rubric)
+
+    def test_plain_rejects_directory_as_claude_bin_and_restores_env_with_bare_context(self):
+        work = tempfile.mkdtemp()
+        rules = os.path.join(work, "rules.md")
+        with open(rules, "w", encoding="utf-8") as f:
+            f.write("# rd rules\n")
+        # Directory has X_OK bit set but is not a file: must return 2
+        with redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["plain", "--doctrine", rules, "--claude-bin", work, "--workdir", os.path.join(work, "k1"),
+                              "--only", "lof-causes"])
+        self.assertEqual(rc, 2)
+        # Successful plain run passes --strict-mcp-config (bare_context=True) and restores env
+        fake = os.path.join(work, "claude")
+        args_file = os.path.join(work, "argv.txt")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(f"""\
+                #!/bin/sh
+                printf '%s\\n' "$@" > {args_file!r}
+                echo '{{"subtype": "success", "is_error": false, "result": "done", "total_cost_usd": 0.0}}'
+                """))
+        os.chmod(fake, 0o755)
+        saved_path = os.environ.get("PATH")
+        saved_kit = os.environ.get("FAKE_OG_KIT")
+        saved_model = os.environ.get("OG_MODEL")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["plain", "--doctrine", rules, "--claude-bin", fake, "--workdir", os.path.join(work, "k2"),
+                              "--only", "lof-causes"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.environ.get("PATH"), saved_path)
+        self.assertEqual(os.environ.get("FAKE_OG_KIT"), saved_kit)
+        self.assertEqual(os.environ.get("OG_MODEL"), saved_model)
+        with open(args_file, encoding="utf-8") as f:
+            self.assertIn("--strict-mcp-config", f.read().splitlines())
+
+
+class TestFakeOgConcurrencyAndFidelity(unittest.TestCase):
+    FAKE_OG = os.path.join(os.path.dirname(HERE), "scripts", "fake_og.py")
+
+    def _run_og(self, kit: str, argv: list, env_extra: dict = None):
+        env = os.environ.copy()
+        env["FAKE_OG_KIT"] = kit
+        if env_extra:
+            env.update(env_extra)
+        proc = subprocess.run([sys.executable, self.FAKE_OG] + argv + ["--json", "--hub", "rd"],
+                              capture_output=True, text=True, env=env)
+        return proc.returncode, json.loads(proc.stdout)
+
+    def test_concurrent_drops_preserve_every_update_in_taken_json(self):
+        with tempfile.TemporaryDirectory() as kit:
+            index = og_kit.build_kit(kit, og_kit.FIXTURES)
+            tids = []
+            for _ in range(len(index)):
+                rc, obj = self._run_og(kit, ["next"])
+                self.assertEqual(rc, 0)
+                tids.append(obj["task"])
+            self.assertEqual(len(set(tids)), len(index))
+
+            def drop_one(tid):
+                return self._run_og(kit, ["drop", tid, "--why", "taken-in-error", "parallel"])
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(tids)) as pool:
+                results = list(pool.map(drop_one, tids))
+            self.assertTrue(all(rc == 0 and obj.get("ok") for rc, obj in results), results)
+            with open(os.path.join(kit, "taken.json"), encoding="utf-8") as f:
+                taken = json.load(f)
+            self.assertEqual(set(taken), set(tids))
+            self.assertTrue(all(taken[t].get("done") == "dropped" for t in tids))
+            with open(os.path.join(kit, "dropped.jsonl"), encoding="utf-8") as f:
+                dropped_rows = [json.loads(ln) for ln in f if ln.strip()]
+            self.assertEqual(len(dropped_rows), len(tids))
+
+    def test_status_switches_kind_filter_float_spans_envelope_and_lease_expiry(self):
+        with tempfile.TemporaryDirectory() as kit:
+            og_kit.build_kit(kit, og_kit.KINDS_FIXTURES, only={"recheck-associated", "paper-lymphedema"})
+            # 1. status returns switches.off matching og_desk.switched_off_kinds
+            rc, st = self._run_og(kit, ["status"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(st["switches"], {"off": []})
+            self.assertEqual(og_desk.switched_off_kinds(st), set())
+            rc, st_off = self._run_og(kit, ["status"], env_extra={"FAKE_OG_OFF_KINDS": "paper"})
+            self.assertEqual(rc, 0)
+            self.assertEqual(og_desk.switched_off_kinds(st_off), {"paper"})
+
+            # 2. next --kind paper skips recheck and returns the paper task
+            rc, nxt = self._run_og(kit, ["next", "--kind", "paper"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(nxt["pack"]["kind"], "paper")
+            # No more paper tasks -> exit 4 nothing-to-do
+            rc4, obj4 = self._run_og(kit, ["next", "--kind", "paper"])
+            self.assertEqual((rc4, obj4["refused"]), (4, "nothing-to-do"))
+
+            # 3. board & take work on remaining recheck task
+            rc_b, bd = self._run_og(kit, ["board"])
+            self.assertEqual(rc_b, 0)
+            takeable_ids = og_desk.takeable(bd, ("recheck",))
+            self.assertEqual(takeable_ids, [og_kit.task_id("recheck-associated")])
+            rc_t, tk = self._run_og(kit, ["take", takeable_ids[0]])
+            self.assertEqual(rc_t, 0)
+            recheck_tid = tk["task"]
+
+            # 4. float span offsets fail check cleanly (exit 1, not TypeError)
+            bad_ans = os.path.join(kit, "bad_float.json")
+            with open(bad_ans, "w", encoding="utf-8") as f:
+                json.dump({"stated": "stated", "relation": "associated_with", "effect": "positive",
+                           "spans": [{"start": 0.0, "end": 7.0, "quote": "Methods"}]}, f)
+            rc_f, obj_f = self._run_og(kit, ["check", recheck_tid, bad_ans])
+            self.assertEqual((rc_f, obj_f["refused"]), (1, "check-failed"))
+
+            # 5. wrapped {answer, salt, task} envelope is unwrapped on submit
+            wrapped_ans = os.path.join(kit, "wrapped.json")
+            inner = {"stated": "not_stated"}
+            with open(wrapped_ans, "w", encoding="utf-8") as f:
+                json.dump({"task": recheck_tid, "salt": "abc", "answer": inner}, f)
+            rc_c, _ = self._run_og(kit, ["check", recheck_tid, wrapped_ans])
+            self.assertEqual(rc_c, 0)
+            rc_s, _ = self._run_og(kit, ["submit", recheck_tid, wrapped_ans])
+            self.assertEqual(rc_s, 0)
+            with open(os.path.join(kit, "submitted", recheck_tid + ".json"), encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["answer"], inner)
+
+            # 6. lease expiry enforced on check/submit/drop (exit 3 no-live-lease)
+            taken_p = os.path.join(kit, "taken.json")
+            with open(taken_p, encoding="utf-8") as f:
+                taken = json.load(f)
+            taken[nxt["task"]]["expires_at"] = 1.0  # far in the past
+            with open(taken_p, "w", encoding="utf-8") as f:
+                json.dump(taken, f)
+            rc_e, obj_e = self._run_og(kit, ["drop", nxt["task"], "--why", "no-time"])
+            self.assertEqual((rc_e, obj_e["refused"]), (3, "no-live-lease"))
+
+    def test_og_kit_run_multi_worker_completes_cleanly(self):
+        work = tempfile.mkdtemp()
+        lock = threading.Lock()
+        saved_mr = run_og_claims.make_reader
+
+        class ThreadSafeReader:
+            def __init__(self):
+                self.usage = {}
+                self.queue = []
+
+            def ask(self, prompt, first):
+                if first:
+                    fid = next(f for f in REPLIES if f"CLAIM TASK {og_kit.task_id(f)}" in prompt)
+                    r = REPLIES[fid]
+                    self.queue = list(r) if isinstance(r, list) else [r]
+                r = self.queue.pop(0)
+                return "SUCCESS", r if isinstance(r, str) else json.dumps(r)
+
+        def make_r(a, c, b):
+            with lock:
+                return ThreadSafeReader(), "scripted-reader"
+
+        run_og_claims.make_reader = make_r
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                rc = og_kit.main(["run", "--workdir", work, "--workers", "3", "--only", ",".join(REPLIES)])
+        finally:
+            run_og_claims.make_reader = saved_mr
+        self.assertEqual(rc, 0, out.getvalue())
+        res = og_kit.score(work)
+        self.assertEqual((res["total"], res["of"]), (4.0, 4))
 
 
 if __name__ == "__main__":

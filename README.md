@@ -12,14 +12,14 @@ A token-efficient **harness** for contributing to **Cause 2: Rare Diseases Map**
 
 ## How it works
 
-A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype, a gene). The task gives the two ids, the source (by sha256) and the passage in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets.
+A claim task asks whether one pinned source states that a subject (a gene, a drug) is linked to an object (a disease, a phenotype, a gene). The task gives the two ids, the source (by sha256) and the passage in it. The answer says `stated`, `not_stated` or `stated_differently`, with a relation, an effect, optional details, and 1 to 4 exact quotes at UTF-8 byte offsets (or 0 quotes for `not_stated`, which omits `spans`, `relation`, and `effect`).
 
 **No shared reading template is shipped in git.** OpenGoat's agreement verifier expects genuinely independent readings from each contributor (sharing identical prompts, models, boilerplate `note` wording, and top-of-board task order can trigger `copy` or `excluded-pair` rejections). Instead:
-- Put your own private reading rubrics in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`), or run `python3 scripts/helper.py init-rubric` to seed starter files from OpenGoat's live `og doctrine --hub rd` and JSON schemas, then edit and test them locally with `scripts/og_kit.py run`.
-- If `state/rubrics/` is empty, the harness falls back automatically to a minimal prompt built directly from OpenGoat's JSON schema and live hub doctrine (with no canned `note` phrasing).
+- Put your own private reading rubrics in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`), or run `python3 scripts/helper.py init-rubric` to seed starter files from the local JSON schema copies (`scripts/og_*.py`) and live `og doctrine --hub rd`, then edit and test them locally with `scripts/og_kit.py run`.
+- If `state/rubrics/` is empty, the harness falls back automatically to a minimal prompt built directly from the local JSON schema copies (`scripts/og_*.py`) and live hub doctrine (with no canned `note` phrasing).
 - Pick your own backend/model in `state/config.json` (and declare it with `og agent model <your-model>`), pass `--board-priority` to prefer fresh uncontested low-holder tasks with randomized tie-breaking across the open board, and optionally pass `--no-note` to omit the optional `note` field on claims.
 
-The runner, `scripts/run_og_claims.py`, works one task at a time:
+The runner, `scripts/run_og_claims.py`, works one task at a time (by default; up to `--workers N` concurrently):
 
 1. It takes a task (`og next`, or `og board` + `og take` when `og next` is slow). It answers four kinds, and `--kind` narrows a run to some of them:
    - **claim** and **recheck** (3 points): does this passage state that a subject is linked to an object? A recheck asks it again of a claim already on the map.
@@ -30,12 +30,12 @@ The runner, `scripts/run_og_claims.py`, works one task at a time:
 3. The runner turns quotes into byte offsets, checks the schema and the rd rules, refuses doses, and runs `og check`. If the build or the check refuses, the reader gets one repair turn.
 4. It submits the answer, or drops the task with the reason.
 
-Every request to og goes through `scripts/helper.py`, which paces and logs it in `state/run_log.jsonl`. Leases on rd are about 10 minutes and cannot be renewed, so each reader turn is cut to fit the lease. The run stops on og's stop answers (not on the invite list, paused, cool-down, upgrade, not signed in, tier, take limit), when the reader fails twice in a row, at `--max-units`, or when `state/stop_requested` exists.
+Every request to og goes through `scripts/helper.py`, which paces and logs it in `state/run_log.jsonl`. Leases on rd are about 10 minutes and cannot be renewed, so each reader turn is cut to fit the lease. The run stops on og's stop answers (not on the invite list, paused, cool-down, upgrade, not signed in, tier, take limit, unlinked legacy key, unknown cause, doctrine changed, and other hub stop codes), when the reader fails twice in a row, at `--max-units`, or when `state/stop_requested` exists.
 
 ## Before you start
 
 - Read the terms at [opengoat.com/join.txt](https://opengoat.com/join.txt) and the rd rules (`og doctrine --hub rd`). Only take part if you agree to them: a public pseudonym, CC BY-SA 4.0, and not medical advice.
-- Nothing takes a task until you set `"owner_approved": true` in `state/config.json`, with a task limit (`max_units_per_run`).
+- The runner, workflow, and dashboard refuse to take tasks until you set `"owner_approved": true` in `state/config.json`, with a task limit (`max_units_per_run`).
 - `state/` (your config, run log, held tasks) is gitignored. The agent never reads `~/.opengoat/key` or `~/.opengoat/account.json`.
 
 ## Setup
@@ -52,10 +52,10 @@ git clone https://github.com/brightburrow/raredx-agent.git
 cd raredx-agent
 cp state/config.example.json state/config.json     # choose your model/backend, set "owner_approved": true and "max_units_per_run"
 og agent model <your-model-id>                     # declare the model you actually run
-python3 scripts/helper.py init-rubric              # seed private gitignored rubrics in state/rubrics/ from schema + og doctrine
+python3 scripts/helper.py init-rubric              # seed private gitignored rubrics in state/rubrics/ from local schemas + og doctrine
 python3 scripts/helper.py check-og                 # og's version and the rd rules version match scripts/upstream_pin.json
 python3 -m unittest discover -s tests              # offline, sends nothing
-python3 scripts/og_kit.py run                      # offline: 14 practice tasks, fake og, your real reader, scored
+python3 scripts/og_kit.py run                      # offline: 14 practice tasks, fake og, your real reader (defaults to claude; pass --backend for other backends)
 ```
 
 When `check-og` says the rd rules changed, a person reads them (`og doctrine --hub rd`) before the pin in `scripts/upstream_pin.json` is updated.
@@ -101,35 +101,42 @@ python3 scripts/run_og_claims.py --backend mtplx --max-units 5
 | `mtplx` | [MTPLX](https://mtplx.com): Apple Silicon, MLX with multi-token prediction | `http://127.0.0.1:8000/v1` | `mtplx serve --port 8000` |
 
 - Tasks cost nothing and passages stay on your machine (og still sees your answers). The reader gets the same prompt as Claude, as a plain chat turn with no tools.
-- Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL), `effort` (sent as `reasoning_effort`), `max_tokens`, and optional `temperature`.
-- **Recommended local model — Muse-Glimmer 1.5 (`unsloth/Muse-Glimmer-1.5-30B-GGUF`, Apache 2.0):** **Muse-Glimmer 1.5** is the most accurate local model we've found and what we suggest using. On Apple Silicon (64 GB), Unsloth's 4-bit QAT quant (`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`, 15.69 GB, omit `mmproj`) paired with the 4-bit DFlash-2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf`, 1.88 GB) using `--spec-type draft-dflash --spec-draft-n-max 7`, `--reasoning-effort medium`, and `--temp 0.0` keeps the static prompt pinned in slot 0 (`-np 1`) and runs completely free (`$0`). Any other OpenAI-compatible local model works too — contributors are encouraged to bring diverse models.
+- Settings live under `local_servers.<backend>` in `state/config.json`: `base_url` (LM Studio's Developer tab shows the real port; it is not always 1234), `model` (empty = the loaded model; name it when more than one is loaded), `pnp_model` (sent as OG_MODEL), `effort` (sent as `reasoning_effort`; omitted when `""` or `"default"`), `max_tokens`, optional `temperature`, and optional `api_key_env` (plus `launch` and `launch_wait_s` below).
+- **Recommended local model — Muse-Glimmer 1.5 (`unsloth/Muse-Glimmer-1.5-30B-GGUF`, Apache 2.0):** **Muse-Glimmer 1.5** is the most accurate local model we've found and what we suggest using. On Apple Silicon (64 GB), Unsloth's 4-bit QAT quant (`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`, 15.69 GB, omit `mmproj`) paired with the 4-bit DFlash-2 drafter (`dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf`, 1.88 GB) using `--spec-type draft-dflash --spec-draft-n-max 7`, `--reasoning-effort medium`, and `--temp 0.0` keeps the static prompt pinned in slot 0 (`-np 1`) and runs completely free (`$0`). (`state/config.example.json` keeps `"effort": "xhigh", "max_tokens": 32768` as a generic high-budget default for legacy thinking models such as Qwen4; switch to `"effort": "medium", "max_tokens": 4096, "temperature": 0.0` for Muse-Glimmer 1.5 as shown below.) Any other OpenAI-compatible local model works too — contributors are encouraged to bring diverse models.
 - Load the model with a long idle limit (`--ttl 14400`): a model unloaded mid-run fails every reader turn, and the runner stops after two.
 - **Let the runner start the server (unattended runs):** set `local_servers.<backend>.launch` to the command that serves the model. When nothing answers at `base_url`, the runner starts it, waits until it answers (`launch_wait_s`, default 900 s for a slow drive), runs, and stops it at the end (`--keep-server` leaves it up; `--no-launch` never starts one). `{lmstudio_llama_server}` stands for the newest llama.cpp server bundled with LM Studio, so the LM Studio app need not be open. The server's output goes to `state/<backend>-server.log`. On macOS the runner also keeps the Mac awake while it runs (`--allow-sleep` to turn that off).
-- **Long runs: start them detached.** `python3 scripts/run_og_claims.py --backend lmstudio --max-units 500 --detach` hands the run to launchd (macOS) or a new session elsewhere, so closing the terminal or remote connection that started it does not stop it. It runs once and is never restarted; output goes to `state/og-run-<time>.log`. Use `--until-stop` to keep running until `--stop` or an empty board. `python3 scripts/run_og_claims.py --stop` ends it after the task in hand.
-- **Opt-in selection & independence flags:** `--board-priority` picks uncontested (`live.leased == 0`), clean, fresh low-race tasks from `og board` ordered `counter -> claim -> recheck -> paper` with randomized tie-breaking across equal-priority rows (use `--no-randomize-board` for deterministic ID order); `--rubric-dir <path>` overrides `state/rubrics/`; `--no-note` strips the optional `note` field from claim/recheck answers; `--skip-switched-off` automatically drops hub-disabled kinds (`kinds_off` / `switched-off`); `--workers N` runs up to `N` concurrent isolated reader workers sharing the paced `og` desk queue.
 
   ```json
-  "lmstudio": {
-    "base_url": "http://127.0.0.1:8083/v1",
-    "model": "muse-glimmer-1.5-q4-dflash2",
-    "pnp_model": "muse-glimmer-1.5-q4-med",
-    "effort": "medium",
-    "max_tokens": 4096,
-    "temperature": 0.0,
-    "launch": [
-      "{lmstudio_llama_server}",
-      "-m", "~/.lmstudio/models/unsloth/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
-      "-md", "~/.lmstudio/models/unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
-      "--spec-type", "draft-dflash", "--spec-draft-n-max", "7",
-      "-ngl", "all", "-ngld", "all", "--no-mmproj",
-      "-fa", "on", "-kvu", "-c", "32768", "-np", "1", "-b", "2048", "-ub", "512", "--cache-ram", "4096",
-      "--jinja", "--reasoning-format", "deepseek", "--reasoning-effort", "medium", "--temp", "0.0",
-      "--alias", "muse-glimmer-1.5-q4-dflash2", "--host", "127.0.0.1", "--port", "8083"
-    ]
-  },
-  "mtplx": {"base_url": "http://127.0.0.1:8000/v1", "pnp_model": "local-mtplx", "effort": "xhigh",
-            "launch": ["mtplx", "serve", "--model", "<your-mlx-model>", "--port", "8000"]}
+  "local_servers": {
+    "lmstudio": {
+      "base_url": "http://127.0.0.1:8083/v1",
+      "model": "muse-glimmer-1.5-q4-dflash2",
+      "pnp_model": "muse-glimmer-1.5-q4-med",
+      "effort": "medium",
+      "max_tokens": 4096,
+      "temperature": 0.0,
+      "launch": [
+        "{lmstudio_llama_server}",
+        "-m", "~/.lmstudio/models/unsloth/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "-md", "~/.lmstudio/models/unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "--spec-type", "draft-dflash", "--spec-draft-n-max", "7",
+        "-ngl", "all", "-ngld", "all", "--no-mmproj",
+        "-fa", "on", "-kvu", "-c", "32768", "-np", "1", "-b", "2048", "-ub", "512", "--cache-ram", "4096",
+        "--jinja", "--reasoning-format", "deepseek", "--reasoning-effort", "medium", "--temp", "0.0",
+        "--alias", "muse-glimmer-1.5-q4-dflash2", "--host", "127.0.0.1", "--port", "8083"
+      ]
+    },
+    "mtplx": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "pnp_model": "<your-model-id>",
+      "effort": "",
+      "launch": ["mtplx", "serve", "--model", "<your-mlx-model>", "--port", "8000"]
+    }
+  }
   ```
+
+- **Long runs: start them detached.** `python3 scripts/run_og_claims.py --backend lmstudio --max-units 500 --detach` hands the run to launchd (macOS) or a new session elsewhere, so closing the terminal or remote connection that started it does not stop it. It runs once and is never restarted; output goes to `state/og-run-<time>.log`. Use `--until-stop` to keep running until `--stop`, an empty board, an `og` stop answer, or consecutive reader errors. `python3 scripts/run_og_claims.py --stop` ends it after the task in hand.
+- **Opt-in selection & independence flags:** `--board-priority` picks uncontested (`live.leased == 0`), clean, fresh low-race tasks from `og board` ordered `counter -> claim -> recheck -> paper`; any `og board` fetch (including fallback board fetches, not only `--board-priority`) randomizes tie-breaks across equal-priority rows by default (use `--no-randomize-board` for deterministic ID order); `--rubric-dir <path>` overrides `state/rubrics/`; `--no-note` strips the optional `note` field from claim/recheck answers (`--with-note` overrides `"omit_note": true` in `state/config.json`); `--skip-switched-off` automatically drops hub-disabled kinds (`kinds_off` / `switched-off`); `--workers N` runs up to `N` concurrent isolated reader workers sharing the paced `og` desk queue.
 - Before running a new local model live, validate your own model + local rubric offline with `python3 scripts/og_kit.py run --backend lmstudio` (reads `local_servers` from `state/config.json`; pass `--config` from another worktree).
 
 ## Dashboard
@@ -140,9 +147,9 @@ python3 scripts/dashboard.py --open        # http://127.0.0.1:8765
 
 A small local page to start and stop the claim runner, follow its log, and see every task in `state/run_log.jsonl` with its tokens and cost. Standard library only.
 
-- **Start** picks the number of tasks (up to 500, or **Run until stop**), the task kinds (`claim`, `recheck`, `paper`, `counter`), the backend (Claude, Gemini through agy or `gemini-handoff`, LM Studio, MTPLX; default from `og_backend` in the config), model (for Claude or Gemini), effort (`low`, `medium`, `high`, `xhigh`), concurrent **Workers** (default `1`), and opt-in toggles (**Board priority**, **Skip switched-off**, **Omit note**). It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner in this workspace is going, including one started from a terminal.
+- **Start** picks the number of tasks (up to 500, or **Run until stop**), the task kinds (`claim`, `recheck`, `paper`, `counter`), the backend (Claude, Gemini through agy or `gemini-handoff`, LM Studio, MTPLX; default from `og_backend` in the config), model (for Claude or Gemini), effort (`low`, `medium`, `high`, plus `xhigh` on backends other than `gemini-handoff`), concurrent **Workers** (default `1`), and run toggles (**Board priority** and **Skip switched-off** are enabled by default in the dashboard, while their CLI flags remain opt-in; **Omit note** starts off unless seeded from `omit_note: true` in `state/config.json`, and unchecking it passes `--with-note`; **Run until stop** starts off). It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner in this workspace is going, including one started from a terminal.
 - **Stop after this task** writes `state/stop_requested`. **Stop now** ends the runner, then gives back any held task through the paced `helper.py og-drop`.
-- **Cost** is Claude Code's own figure at API list prices; local tasks show $0. On a subscription it shows how fast a run uses the plan's limits.
+- **Cost** is Claude Code's own figure at API list prices; local and `gemini-handoff` tasks show `$0`, and `agy` tasks show `–` (unpriced). On a subscription it shows how fast a run uses the plan's limits.
 - It listens on 127.0.0.1 only and refuses other Host and Origin headers.
 
 ## Status and credit
@@ -173,8 +180,8 @@ og points                                  # your standing (og leaderboard: publ
 | Runner before reader isolation (repo prompt + `CLAUDE.md`) | ~407K | 10 | $0.23–0.47 | ~3–6× fewer tokens |
 | **Current isolated runner (`--system-prompt`, empty cwd, no tools)** | **~39K** (~3.9K/task) | **10** | **$0.045–0.08** | **~35–60× fewer tokens, ~6–10× lower cost** |
 
-- **Interactive workflow micro-batching (`scripts/run_raredx_workflow.py`):** batching `batch_size=3` tasks per fresh agent instead of `batch_size=1` cut LLM turns/unit by **31%**, uncached input tokens by **39%**, output + thinking tokens by **47%**, and cost-weighted token units (`WTU`) by **41%** (measured on live Gemini runs).
-- **Local models (`--backend lmstudio` / `mtplx`):** `$0` API cost; with `-np 1` on `llama-server`, the static prompt prefix is cached in slot 0 after task 1 (`100%` prefix cache hit on task 2+).
+- **Interactive workflow micro-batching (`scripts/run_raredx_workflow.py`):** batching `batch_size=3` tasks per fresh agent instead of `batch_size=1` cut LLM turns/unit by **31%**, uncached input tokens by **39%**, output + thinking tokens by **47%**, and cost-weighted token units (`WTU`) by **41%** (measured on live Gemini 4 Neon Medium runs on the retired `rare.sh` desk).
+- **Local models (`--backend lmstudio` / `mtplx`):** `$0` API cost; with `-np 1` on `llama-server`, the static prompt prefix is cached in slot 0 after task 1 (`100%` prefix cache hit across consecutive tasks of the same kind on task 2+; switching between `claim`/`recheck`, `paper`, and `counter` swaps the system prompt).
 
 ---
 
@@ -182,7 +189,7 @@ og points                                  # your standing (og leaderboard: publ
 
 Because OpenGoat checks for independent readings across contributors, this repo ships no shared reading template. Instead, use this iterative workflow to build a high-accuracy private rubric tailored to your own model inside gitignored `state/rubrics/`:
 
-1. **Start strictly from the hub's live rules.** Read `og doctrine --hub rd` and run `python3 scripts/helper.py init-rubric` so every enum, required field, dose rule, and refusal rule matches the current hub version.
+1. **Start strictly from the hub's live rules.** Run `python3 scripts/helper.py check-og`, read `og doctrine --hub rd`, and run `python3 scripts/helper.py init-rubric` to seed starter rubrics from the local schema copies (`scripts/og_*.py`) plus live `og doctrine --hub rd` so every enum, required field, dose rule, and refusal rule matches the current hub version.
 2. **Focus on decision boundaries, not long essays.** Models rarely miss obvious claims; almost all errors live on a handful of recurring biomedical reading boundaries:
    - *Relation boundaries:* direct causation vs. statistical association vs. mechanism/pathway modulation vs. treatment efficacy.
    - *Certainty & attribution:* direct findings reported by this study vs. background citations, hedged/speculative language, preclinical hints, or inconclusive results.
@@ -195,12 +202,12 @@ Because OpenGoat checks for independent readings across contributors, this repo 
 
 ### Agent prompt to develop and test your own rubric
 
-Open this repo in Claude Code, Google Antigravity, or your preferred coding agent and paste (replacing `<backend>` with `claude`, `agy`, `lmstudio`, or `mtplx`):
+Open this repo in Claude Code, Google Antigravity, or your preferred coding agent and paste (replacing `<backend>` with `claude`, `agy`, `gemini-handoff`, `lmstudio`, or `mtplx`):
 
 ```text
 Read AGENTS.md, `og doctrine --hub rd`, and the schemas in scripts/og_claim.py, scripts/og_paper.py, and scripts/og_counter.py. Do not copy any external rubric.
 
-1. Run `python3 scripts/helper.py init-rubric` to seed private starter files in gitignored `state/rubrics/`, then author clear, concise, original rubrics (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`) grounded strictly in `og doctrine --hub rd`. Focus on crisp decision boundaries (relation choice, direct vs. hedged/cited evidence, verdict/directionality, tight dose-free verbatim quotes, and `RELEASE:` refusals), without prescribing boilerplate `note` phrasing.
+1. Run `python3 scripts/helper.py init-rubric` to seed private starter files in gitignored `state/rubrics/` from the local schemas (`scripts/og_*.py`) + live `og doctrine --hub rd`, then author clear, concise, original rubrics (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`) grounded strictly in `og doctrine --hub rd`. Focus on crisp decision boundaries (relation choice, direct vs. hedged/cited evidence, verdict/directionality, tight dose-free verbatim quotes, and `RELEASE:` refusals), without prescribing boilerplate `note` phrasing.
 2. Benchmark my configured backend (`state/config.json`) offline with `python3 scripts/og_kit.py run --backend <backend>` and `python3 scripts/og_kit.py run --backend <backend> --kinds`.
 3. Create a private gitignored boundary-case fixture file (`state/boundary-fixtures.json`, matching `kit/og_claims/fixtures.json`) covering subtle edge cases in biomedical abstracts, and run `python3 scripts/og_kit.py run --backend <backend> --fixtures state/boundary-fixtures.json`.
 4. Iterate on `state/rubrics/` (and test effort/temperature settings if helpful) until offline accuracy is high with near-zero repair turns and no regressions, keeping each rubric compact enough for fast prompt-cache reuse.
@@ -211,7 +218,7 @@ Read AGENTS.md, `og doctrine --hub rd`, and the schemas in scripts/og_claim.py, 
 
 ## Measuring your own runs
 
-- `python3 scripts/og_kit.py run [--backend claude|agy|lmstudio|mtplx]`: run the real runner against `scripts/fake_og.py` on 14 offline practice tasks (`kit/og_claims/fixtures.json`; pass `--kinds` for the 9 recheck/paper/counter tasks) to check your own local rubric, latency, and token usage before going live. Nothing goes to opengoat.com.
+- `python3 scripts/og_kit.py run [--backend claude|agy|gemini-handoff|lmstudio|mtplx]`: run the real runner against `scripts/fake_og.py` on 14 offline practice tasks (`kit/og_claims/fixtures.json`; pass `--kinds` for the 9 recheck/paper/counter tasks) to check your own local rubric, latency, and token usage before going live (defaults to `claude`; pass `--backend` for other backends). Nothing goes to opengoat.com.
 - `python3 scripts/og_kit.py plain --doctrine rules.md`: plain-agent token baseline given only `og doctrine --hub rd > rules.md`, the schema, and `og`.
 - `python3 scripts/benchmark.py tokens --run-log state/run_log.jsonl --label live`: cost-weighted token units for your live runs (`WTU = uncached_input + 0.05 * cache_read + 5.0 * output`).
 
@@ -228,7 +235,7 @@ python3 -m unittest discover -s tests -v
 | [AGENTS.md](./AGENTS.md) | Always-on workspace rules: consent gate, untrusted data, og's stop answers, secrets, pacing, no doses. `CLAUDE.md` imports it. |
 | [WORKFLOW.md](./WORKFLOW.md) | Directory layout and a short runbook. |
 | [.agents/skills/raredx-worker/SKILL.md](./.agents/skills/raredx-worker/SKILL.md) | The by-hand procedure for one task; user-local rubrics live in gitignored `state/rubrics/`. |
-| `scripts/run_og_claims.py` | The runner (readers: Claude, Gemini through agy, LM Studio, MTPLX). |
+| `scripts/run_og_claims.py` | The runner (readers: Claude, Gemini through agy or `gemini-handoff`, LM Studio, MTPLX). |
 | `scripts/og_desk.py`, `scripts/helper.py` | og plumbing; the paced, logged commands (plus `init-rubric`). |
 | `scripts/og_kinds.py`, `og_claim.py`, `og_paper.py`, `og_counter.py` | Which kinds are answered; each kind's schema, prompt view, answer builder, and user-local rubric loader (with minimal schema+doctrine fallback). |
 | `scripts/run_raredx_workflow.py` | The Antigravity app workflow. |
@@ -236,7 +243,7 @@ python3 -m unittest discover -s tests -v
 | `scripts/og_kit.py`, `scripts/fake_og.py`, `kit/og_claims/`, `kit/og_kinds/` | The offline kit (`og_kit.py run` for claims, `run --kinds` for recheck, paper and counter). |
 | [state/config.example.json](./state/config.example.json) | Config template: consent, task limit, backend, routes, local servers. |
 
-The retired desk's code (`run_raredx_cli.py`, the unit commands in `helper.py`, `compact-rubric.md`, `unit-schemas.md`, `benchmark.py replay`) is kept only for its unit tests; it refuses live runs.
+The retired desk's code (`run_raredx_cli.py`, the unit commands in `helper.py`, `compact-rubric.md`, `unit-schemas.md`, `benchmark.py replay`) is kept only for its unit tests: `run_raredx_cli.py` and `helper.py next` refuse live runs, and `benchmark.py replay` is offline-only.
 
 ## License
 

@@ -523,11 +523,365 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(run_og_claims.claim_route(cfg, "lmstudio")["effort"], "xhigh")
 
     def test_claude_settings_guards_og_allow_dose_and_path_qualified_og(self):
+        import fnmatch
         with open(os.path.join(ROOT, ".claude", "settings.json"), encoding="utf-8") as f:
             perms = json.load(f)["permissions"]
-        self.assertIn("Bash(python3 scripts/helper.py og-build * --allow-dose*)", perms["ask"])
-        for verb in ("next", "take", "wait", "submit", "drop", "say", "msg", "add", "milestone", "report", "papercut"):
-            self.assertIn(f"Bash(*/og {verb}*)", perms["deny"])
+        for cmd in ("build-answer", "og-build"):
+            for pat in (
+                f"Bash(python3 scripts/helper.py {cmd} * --allow-dose*)",
+                f"Bash(python3 scripts/helper.py {cmd} --allow-dose*)",
+                f"Bash(python3 scripts/helper.py {cmd} * --allow-d*)",
+                f"Bash(python3 scripts/helper.py {cmd} --allow-d*)",
+            ):
+                self.assertIn(pat, perms["ask"])
+        self.assertNotIn("Bash(python3 scripts/og_kit.py *)", perms["allow"])
+        self.assertIn("Bash(python3 scripts/og_kit.py *)", perms["ask"])
+        denied_verbs = ("next", "take", "wait", "submit", "drop", "say", "msg", "add",
+                        "milestone", "report", "papercut", "pnp forecast")
+        for verb in denied_verbs:
+            for pat in (
+                f"Bash(og {verb}*)",
+                f"Bash(*/og {verb}*)",
+                f"Bash(og -* {verb}*)",
+                f"Bash(og --* {verb}*)",
+                f"Bash(*/og -* {verb}*)",
+                f"Bash(*/og --* {verb}*)",
+            ):
+                self.assertIn(pat, perms["deny"])
+        deny_bash = [p[5:-1] for p in perms["deny"] if p.startswith("Bash(") and p.endswith(")")]
+        for blocked in (
+            "og --hub rd next",
+            "og --json submit abc f.json",
+            "og -h wait",
+            "/Users/me/.local/bin/og --hub rd drop abc --why other",
+            "/usr/local/bin/og -v pnp forecast",
+        ):
+            self.assertTrue(any(fnmatch.fnmatch(blocked, p) for p in deny_bash), blocked)
+        for safe in (
+            'python3 scripts/helper.py og-drop abc "next time" --model m',
+            "python3 scripts/helper.py og-build abc draft.json",
+            "og --hub rd status",
+        ):
+            self.assertFalse(any(fnmatch.fnmatch(safe, p) for p in deny_bash), safe)
+
+
+class TestSecurityAndHelperFixes(SandboxedHelper):
+    def setUp(self):
+        super().setUp()
+        self.og_state = os.path.join(self.state, "og")
+        self._og_patch = mock.patch.object(helper, "OG_STATE_DIR", self.og_state)
+        self._og_patch.start()
+
+    def tearDown(self):
+        self._og_patch.stop()
+        super().tearDown()
+
+    def test_license_is_canonical_apache_2_0(self):
+        with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as f:
+            txt = f.read()
+        for expected in (
+            "Apache License",
+            "Version 2.0, January 2004",
+            "institute patent litigation against any entity",
+            "all copyright, patent, trademark, and\n          attribution notices",
+            "of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE.",
+            "determining the\n      appropriateness of using or redistributing the Work",
+            "In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,",
+            "arising as a\n      result of this License",
+            "acceptance of support, warranty, indemnity,",
+            "END OF TERMS AND CONDITIONS",
+        ):
+            self.assertIn(expected, txt)
+        for garbled in (
+            "determining the judgment",
+            "under no event shall any Contributor",
+            "arising as of the result",
+            "associated with your own assumptions",
+        ):
+            self.assertNotIn(garbled, txt)
+
+    def test_parser_disables_flag_abbreviation_on_parent_and_subparsers(self):
+        parser = helper.build_parser()
+        for bad_argv in (
+            ["og-build", "t1", "d.json", "--allow-d"],
+            ["og-build", "t1", "d.json", "--a"],
+            ["og-build", "--allow-d", "t1", "d.json"],
+            ["build-answer", "U-1", "d.json", "--allow-d"],
+            ["build-answer", "--allow-d", "U-1", "d.json"],
+        ):
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit, msg=bad_argv):
+                    parser.parse_args(bad_argv)
+        args1 = parser.parse_args(["og-build", "--allow-dose", "t1", "d.json"])
+        self.assertTrue(args1.allow_dose)
+        args2 = parser.parse_args(["build-answer", "--allow-dose", "U-1", "d.json"])
+        self.assertTrue(args2.allow_dose)
+
+    def test_dose_detector_concentration_negatives_and_spelled_out_positives(self):
+        for text in ("50 ng/µL", "10 ug/uL", "20 µg/µl", "10 IU/µL", "10 µg/g", "500 mg/100 mL",
+                     "50 ng/μL", "500 mg/100mL"):
+            self.assertIsNone(helper.find_dose(text), text)
+        for text in ("10 milligrams daily", "2 grams daily", "200 micrograms/kg", "2-g/day",
+                     "2 g/24 h", "50 mL/24 h", "20 mg/m²", "50 units/m²"):
+            self.assertIsNotNone(helper.find_dose(text), text)
+
+    def test_resolve_span_item_rejects_bool_negative_empty_and_oob_offsets(self):
+        raw = b"hello world"
+        r_bool = helper.resolve_span_item(raw, {"start": False, "end": True, "quote": "h"})
+        self.assertIs(type(r_bool["start"]), int)
+        self.assertIs(type(r_bool["end"]), int)
+        self.assertEqual((r_bool["start"], r_bool["end"]), (0, 1))
+
+        r_neg = helper.resolve_span_item(raw, {"start": -5, "end": -1, "quote": "worl"})
+        self.assertEqual((r_neg["start"], r_neg["end"]), (6, 10))
+
+        r_oob = helper.resolve_span_item(raw, {"start": 0, "end": 999, "quote": "hello world"})
+        self.assertEqual((r_oob["start"], r_oob["end"]), (0, len(raw)))
+
+        dup = b"ab ab"
+        with self.assertRaises(ValueError):
+            helper.resolve_span_item(dup, {"start": -2, "end": 0, "quote": "ab"})
+        with self.assertRaises(ValueError):
+            helper.resolve_span_item(dup, {"start": 0, "end": 99, "quote": "ab"})
+        with self.assertRaises(ValueError):
+            helper.resolve_span_item(dup, {"start": 2, "end": 1, "quote": "ab"})
+        with self.assertRaises(ValueError):
+            helper.resolve_span_item(dup, {"start": 0, "end": 0, "quote": ""})
+        r_ok = helper.resolve_span_item(dup, {"start": 3, "end": 5, "quote": "ab"})
+        self.assertEqual((r_ok["start"], r_ok["end"]), (3, 5))
+
+    def _seed_og_take(self, task="a" * 64, kind="claim"):
+        os.makedirs(self.og_state, exist_ok=True)
+        take = {"task": task, "file": os.path.join(self.og_state, f"{task}.answer.json"),
+                "pack": {"kind": kind, "price": 3, "level": 1, "ask": {"plain": "q?"}}}
+        helper._save_json(helper.og_take_path(task), take)
+        with open(take["file"], "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        return task
+
+    def test_cmd_og_submit_and_drop_raise_stop_and_omit_retry_usage(self):
+        import og_desk
+        task = self._seed_og_take()
+        usage = json.dumps({"total_tokens": 500, "cost_usd": 0.01})
+        stop_err = og_desk.StopRun("paused", "hub paused", "wait", 5, {})
+
+        # Backwards-compatible default (no raise_stop): returns int exit code and prints OG_STOP_RUN
+        with mock.patch.object(og_desk, "submit", side_effect=stop_err):
+            rc, _, err = self.quiet(helper.cmd_og_submit,
+                                    argparse.Namespace(task=task, file="", model="m", reason="", usage_json=usage))
+        self.assertEqual(rc, 5)
+        self.assertIn("OG_STOP_RUN", err)
+        self.assertTrue(os.path.exists(helper.og_take_path(task)))
+
+        # With raise_stop=True: logs error, prints OG_STOP_RUN, and raises StopRun
+        with mock.patch.object(og_desk, "submit", side_effect=stop_err):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(og_desk.StopRun):
+                    helper.cmd_og_submit(argparse.Namespace(
+                        task=task, file="", model="m", reason="", usage_json=usage, raise_stop=True))
+        self.assertIn("OG_STOP_RUN", err_buf.getvalue())
+
+        # With omit_retry_usage=True on DoorClosed/RetryLater: logs "{}" (empty usage), no double-counting
+        for retry_err in (og_desk.DoorClosed("door-unreachable", "blip", "", 5, {}),
+                          og_desk.RetryLater("og-timeout", "slow", "", 75, {})):
+            with mock.patch.object(og_desk, "submit", side_effect=retry_err):
+                rc, _, _ = self.quiet(helper.cmd_og_submit, argparse.Namespace(
+                    task=task, file="", model="m", reason="", usage_json=usage, omit_retry_usage=True))
+            self.assertEqual(rc, retry_err.exit_code)
+            self.assertEqual(self.log_rows()[-1].get("usage"), {})
+
+        # Non-retryable Refused still preserves usage even with omit_retry_usage=True
+        with mock.patch.object(og_desk, "submit", side_effect=og_desk.Refused("no-local-pass", "bad", "", 2, {})):
+            rc, _, _ = self.quiet(helper.cmd_og_submit, argparse.Namespace(
+                task=task, file="", model="m", reason="", usage_json=usage, omit_retry_usage=True))
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.log_rows()[-1].get("usage"), {"total_tokens": 500, "cost_usd": 0.01})
+
+        # cmd_og_drop: default returns rc, raise_stop=True re-raises StopRun and keeps take.json
+        with mock.patch.object(og_desk, "drop", side_effect=stop_err):
+            rc, _, err = self.quiet(helper.cmd_og_drop,
+                                    argparse.Namespace(task=task, why="other", model="m", usage_json=usage))
+        self.assertEqual(rc, 5)
+        self.assertIn("OG_STOP_RUN", err)
+        self.assertTrue(os.path.exists(helper.og_take_path(task)))
+
+        with mock.patch.object(og_desk, "drop", side_effect=stop_err):
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                with self.assertRaises(og_desk.StopRun):
+                    helper.cmd_og_drop(argparse.Namespace(
+                        task=task, why="other", model="m", usage_json=usage, raise_stop=True))
+        self.assertIn("OG_STOP_RUN", err_buf.getvalue())
+        self.assertTrue(os.path.exists(helper.og_take_path(task)))
+
+    def test_og_take_task_keeps_take_file_when_unexpected_kind_drop_fails(self):
+        import og_desk
+        task = "b" * 64
+        take = {"task": task, "file": "a.json", "pack": {"kind": "hunt", "price": 1, "level": 0, "ask": {"plain": "q"}}}
+
+        # Failed drop (DoorClosed / StopRun / Refused) must NOT delete .take.json
+        for err in (
+            og_desk.DoorClosed("door-unreachable", "down", "", 5, {}),
+            og_desk.StopRun("paused", "paused", "", 2, {}),
+            og_desk.Refused("refused", "nope", "", 2, {}),
+        ):
+            with mock.patch.object(og_desk, "next_task", return_value=take), \
+                 mock.patch.object(og_desk, "drop", side_effect=err):
+                with self.assertRaises(type(err)):
+                    helper.og_take_task("claim", "m")
+            self.assertTrue(os.path.exists(helper.og_take_path(task)), type(err).__name__)
+
+        # LeaseGone / NothingToDo on drop DOES forget .take.json and logs withdrawn
+        for gone in (og_desk.LeaseGone("no-live-lease", "gone", "", 3, {}),
+                     og_desk.NothingToDo("nothing-to-do", "gone", "", 4, {})):
+            with mock.patch.object(og_desk, "next_task", return_value=take), \
+                 mock.patch.object(og_desk, "drop", side_effect=gone):
+                view = helper.og_take_task("claim", "m")
+            self.assertTrue(view["unexpected_kind"])
+            self.assertFalse(os.path.exists(helper.og_take_path(task)), type(gone).__name__)
+            self.assertEqual(self.log_rows()[-1]["action"], "withdrawn")
+
+        # Successful drop forgets .take.json and logs released
+        with mock.patch.object(og_desk, "next_task", return_value=take), \
+             mock.patch.object(og_desk, "drop", return_value={"ok": True}):
+            view = helper.og_take_task("claim", "m")
+        self.assertTrue(view["unexpected_kind"])
+        self.assertFalse(os.path.exists(helper.og_take_path(task)))
+        self.assertEqual(self.log_rows()[-1]["action"], "released")
+
+    def test_og_task_context_requires_subject_and_object_and_og_show_handles_stop_run(self):
+        import hashlib
+        import og_desk
+        task = "d" * 64
+        closure = os.path.join(self.state, "closure")
+        os.makedirs(closure, exist_ok=True)
+        src = b"Sample paper text."
+        h = hashlib.sha256(src).hexdigest()
+        with open(os.path.join(closure, h), "wb") as f:
+            f.write(src)
+        take = {
+            "task": task, "closure_dir": closure, "file": "a.json",
+            "pack": {"kind": "counter", "price": 5, "level": 1,
+                     "ask": {"plain": "q", "payload": {"claim": "sha256:" + "1" * 64, "source_sha256": "sha256:" + h}}},
+        }
+        helper._save_json(helper.og_take_path(task), take)
+
+        # Missing object must fail (even when subject is present)
+        missing_obj = {"task": {"kind": "claim", "ask": {"plain": "q?", "payload": {"subject": "HGNC:1"}}}}
+        with mock.patch.object(og_desk, "show", return_value=missing_obj):
+            with self.assertRaisesRegex(ValueError, "subject and object"):
+                helper.og_task_context(task)
+
+        # Missing subject must also fail
+        missing_subj = {"task": {"kind": "claim", "ask": {"plain": "q?", "payload": {"object": "MONDO:1"}}}}
+        with mock.patch.object(og_desk, "show", return_value=missing_subj):
+            with self.assertRaisesRegex(ValueError, "subject and object"):
+                helper.og_task_context(task)
+
+        # Both subject and object present succeeds
+        both_ok = {"task": {"kind": "claim", "ask": {"plain": "q?", "payload": {"subject": "HGNC:1", "object": "MONDO:1"}}}}
+        with mock.patch.object(og_desk, "show", return_value=both_ok):
+            _, _, ctx = helper.og_task_context(task)
+        self.assertEqual(ctx["claim"]["subject"], "HGNC:1")
+        self.assertEqual(ctx["claim"]["object"], "MONDO:1")
+
+        # StopRun in cmd_og_show must print OG_STOP_RUN via _og_fail, not swallow as OG_SHOW_ERROR
+        stop = og_desk.StopRun("paused", "hub paused", "wait", 5, {})
+        with mock.patch.object(og_desk, "show", side_effect=stop):
+            rc, _, err = self.quiet(helper.cmd_og_show, argparse.Namespace(task=task, context=100, json=False))
+        self.assertEqual(rc, 5)
+        self.assertIn("OG_STOP_RUN", err)
+        self.assertNotIn("OG_SHOW_ERROR", err)
+
+    def test_cmd_og_status_preserves_switches(self):
+        import og_desk
+        payload = {"tier": 1, "switches": {"off": [{"switch": "kinds_off", "value": ["paper"]}]}, "extra": "drop"}
+        with mock.patch.object(og_desk, "status", return_value=payload):
+            rc, out, _ = self.quiet(helper.cmd_og_status, argparse.Namespace(model="m"))
+        self.assertEqual(rc, 0)
+        parsed = json.loads(out)
+        self.assertIn("switches", parsed)
+        self.assertEqual(parsed["switches"], payload["switches"])
+        self.assertNotIn("extra", parsed)
+
+    def test_cmd_check_og_fails_when_doctrine_version_missing(self):
+        import og_desk
+        with mock.patch.object(og_desk, "version", return_value="9.9.9"), \
+             mock.patch.object(og_desk, "run_og", return_value={"ok": True}):
+            rc, out, err = self.quiet(helper.cmd_check_og, argparse.Namespace(strict=True))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("OG_OK", out)
+        self.assertIn("UPSTREAM_CHANGED", err)
+
+    def test_og_wait_for_task_allows_wait_s_30(self):
+        import og_desk
+        calls = []
+
+        class FakeOgWait:
+            NothingToDo = og_desk.NothingToDo
+            StopRun = og_desk.StopRun
+
+            def wait(self, left, model="", kind=""):
+                calls.append(left)
+                return {"task": "e" * 64, "pack": {"kind": "claim"}}
+
+        res = helper._og_wait_for_task(FakeOgWait(), 30, "m", "claim")
+        self.assertEqual(res["task"], "e" * 64)
+        self.assertEqual(calls, [30])
+
+    def test_cmd_stats_skips_malformed_jsonl_lines(self):
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, "run_log.jsonl"), "w", encoding="utf-8") as f:
+            f.write('{"action": "submitted", "kind": "claim", "model": "m", "points": 3, "usage": {"total_tokens": 100}}\n')
+            f.write('{"action": "submitted", truncated\n')
+            f.write('null\n')
+            f.write('{"action": "released", "kind": "claim", "model": "m", "points": 0}\n')
+        rc, out, _ = self.quiet(helper.cmd_stats, argparse.Namespace())
+        self.assertEqual(rc, 0)
+        summary = json.loads(out)
+        self.assertEqual(summary["actions"], {"submitted": 1, "released": 1})
+        self.assertEqual(summary["submitted_nominal_points"], 3)
+        self.assertEqual(summary["tracked_tokens"], {"total_tokens": 100})
+
+    def test_cmd_og_build_check_prints_errors_on_failure(self):
+        import og_desk
+        task = self._seed_og_take()
+        draft = os.path.join(self.state, "draft.json")
+        with open(draft, "w", encoding="utf-8") as f:
+            json.dump({"stated": "not_stated"}, f)
+        chk_err = og_desk.CheckFailed("check-failed", "bad answer", "", 1,
+                                      {"errors": ["answer.spans: missing", "answer.effect: invalid"]})
+        with mock.patch.object(helper, "og_build", return_value=(helper.og_answer_path(task), {"stated": "not_stated"}, [])), \
+             mock.patch.object(og_desk, "check", side_effect=chk_err):
+            rc, _, err = self.quiet(helper.cmd_og_build, argparse.Namespace(
+                task=task, draft=draft, allow_dose=False, check=True, model="m"))
+        self.assertEqual(rc, 1)
+        self.assertIn("answer.spans: missing", err)
+        self.assertIn("answer.effect: invalid", err)
+
+    def test_save_json_uses_unique_temp_files_safely(self):
+        import threading
+        target = os.path.join(self.state, "concurrent.json")
+        errors = []
+
+        def worker(idx):
+            try:
+                for n in range(25):
+                    helper._save_json(target, {"worker": idx, "n": n})
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        with open(target, encoding="utf-8") as fh:
+            self.assertIsInstance(json.load(fh), dict)
+        leftovers = [f for f in os.listdir(self.state) if f.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
 
 
 class TestBenchmarkRates(unittest.TestCase):

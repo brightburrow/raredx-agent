@@ -10,7 +10,7 @@
   --card: #ffffff;
   --text: #1d1d1f;
   --text-2: #6e6e73;
-  --text-3: #86868b;
+  --text-3: #636366;
   --sep: rgba(0, 0, 0, 0.08);
   --fill: rgba(118, 118, 128, 0.12);
   --fill-2: rgba(118, 118, 128, 0.08);
@@ -100,7 +100,7 @@ select:disabled { opacity: 0.45; }
 .stepper.disabled button { cursor: default; }
 .switches { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
 .seg { display: inline-flex; background: var(--fill); border-radius: 9px; padding: 2px; gap: 2px; max-width: 100%; overflow-x: auto; }
-.seg button { border: 0; background: transparent; font: 500 13px/1 inherit; font-family: inherit; color: var(--text); padding: 7px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+.seg button { border: 0; background: transparent; font-family: inherit; font-weight: 500; font-size: 13px; line-height: 1; color: var(--text); padding: 7px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 .seg button[aria-pressed=true] { background: var(--seg-thumb); box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(0,0,0,0.04); font-weight: 600; }
 .field label.switch-row { display: flex; align-items: center; gap: 12px; cursor: pointer; user-select: none; font-size: 14px; font-weight: 400; color: var(--text); margin: 4px 0 0; }
 .switch { position: relative; width: 42px; height: 26px; flex: none; }
@@ -111,7 +111,7 @@ select:disabled { opacity: 0.45; }
 .switch input:checked + span::after { transform: translateX(16px); }
 .switch input:focus-visible + span { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
 .actions { display: flex; align-items: center; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
-.btn { border: 0; font: 500 15px/1 inherit; font-family: inherit; padding: 11px 22px; border-radius: 999px; cursor: pointer; transition: background .15s, opacity .15s; }
+.btn { border: 0; font-family: inherit; font-weight: 500; font-size: 15px; line-height: 1; padding: 11px 22px; border-radius: 999px; cursor: pointer; transition: background .15s, opacity .15s; }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
@@ -290,7 +290,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   <section class="card" aria-labelledby="logTitle">
     <div class="card-head">
       <h2 id="logTitle">Log</h2>
-      <select id="runPick" style="width:auto;min-width:240px" aria-label="Which run"></select>
+      <select id="runPick" style="width:auto;min-width:240px;max-width:100%" aria-label="Which run"></select>
     </div>
     <div class="log" id="log" tabindex="0" aria-live="off"></div>
   </section>
@@ -317,14 +317,14 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     <div class="more"><button class="btn plain" id="more" hidden>Show more</button></div>
   </section>
 
-  <footer>Runs on this Mac only (127.0.0.1). The runner keeps the desk's pacing, one unit at a time, and your approval in state/config.json.</footer>
+  <footer>Runs locally (127.0.0.1 only). The runner keeps the hub's pacing and your approval in state/config.json.</footer>
 </div>
 
 <script>
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
-  var state = { kind: "", filter: "", shown: 100, units: [], running: false, logRun: "", logOffset: -1, logFollow: true, unitsSig: "" };
+  var state = { kind: "", filter: "", shown: 100, units: [], running: false, logRun: "", logOffset: -1, logFollow: true, unitsSig: "", runsSig: null };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -356,7 +356,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   function modelName(m) {
     var x = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/.exec(m || "");
     if (x) return x[1].charAt(0).toUpperCase() + x[1].slice(1) + " " + x[2] + "." + x[3];
-    var g = /^gemini-(\d+)-(hydrogen|neon|carbon)(?:-(none|low|medium|high|xhigh|max))?$/i.exec(m || "");
+    var g = /^gemini-(\d+)-(hydrogen|neon|carbon)(?:-(none|low|medium|high|xhigh|max|auto))?$/i.exec(m || "");
     if (g) return "Gemini " + g[1] + " " + cap(g[2].toLowerCase()) + (g[3] ? " · " + g[3].toLowerCase() : "");
     return m || "";
   }
@@ -418,6 +418,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   var cfgBackend = "";
   var cfgAllRoutes = {};
   var cfgRubricSource = "";
+  var cfgRoutesError = "";
   var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", "gemini-handoff": "Gemini Web", mtplx: "MTPLX", lmstudio: "LM Studio" };
   var MODEL_OPTIONS = {
     claude: [["", "From config"], ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"]],
@@ -444,6 +445,23 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       s2.appendChild(document.createTextNode(" " + cfgRubricSource));
       routes.appendChild(s2);
     }
+    if (cfgRoutesError) {
+      var s3 = el("span", "msg err");
+      s3.style.marginLeft = "0";
+      s3.appendChild(el("b", null, "Config error"));
+      s3.appendChild(document.createTextNode(" " + cfgRoutesError));
+      routes.appendChild(s3);
+    }
+  }
+  function syncEffort(b) {
+    var sel = $("effort");
+    var xh = sel.querySelector('option[value="xhigh"]');
+    if (xh) {
+      var disallow = b === "gemini-handoff";
+      xh.disabled = disallow;
+      xh.hidden = disallow;
+      if (disallow && sel.value === "xhigh") sel.value = "";
+    }
   }
   function syncModel() {
     var b = $("backend").value || cfgBackend || "claude";
@@ -461,6 +479,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     }
     $("model").disabled = !opts;
     if (!opts) $("model").value = "";
+    syncEffort(b);
     $("backend").options[0].textContent = cfgBackend ? "From config (" + (BACKEND_NAMES[cfgBackend] || cfgBackend) + ")" : "From config";
     renderRoutes();
   }
@@ -509,19 +528,21 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       }
       state.running = r.running;
       var pill = $("statusPill"), txt = $("statusText");
-      if (r.running && r.stopping) { pill.className = "pill warn"; txt.textContent = "Stopping after this unit"; }
+      if (r.releasing) { pill.className = "pill warn"; txt.textContent = "Stopping and releasing held tasks"; }
+      else if (r.running && r.stopping === "now") { pill.className = "pill warn"; txt.textContent = "Stopping now"; }
+      else if (r.running && r.stopping) { pill.className = "pill warn"; txt.textContent = "Stopping after this task"; }
       else if (r.running) { pill.className = "pill run"; txt.textContent = "Running"; }
-      else if (r.external_pids && r.external_pids.length) { pill.className = "pill warn"; txt.textContent = "Running from Terminal"; }
+      else if (r.external_pids && r.external_pids.length) { pill.className = "pill warn"; txt.textContent = r.stopping ? "Stopping Terminal run" : "Running from Terminal"; }
       else { pill.className = "pill"; txt.textContent = "Idle"; }
 
-      var busy = r.running || (r.external_pids && r.external_pids.length > 0);
+      var busy = r.running || r.releasing || (r.external_pids && r.external_pids.length > 0);
       $("start").hidden = busy;
       $("start").disabled = busy || !c.owner_approved;
-      $("stopSoft").hidden = !busy;
-      $("stopSoft").disabled = !!r.stopping;
-      $("stopNow").hidden = !r.running;
-      if (!r.running) $("stopNow").disabled = false;
-      if (!r.stopping) $("stopSoft").disabled = false;
+      $("stopSoft").hidden = !busy || r.releasing;
+      $("stopSoft").disabled = !!r.stopping || !!r.releasing;
+      $("stopNow").hidden = !r.running || r.releasing;
+      if (!r.running && !r.releasing) $("stopNow").disabled = false;
+      if (!r.stopping && !r.releasing) $("stopSoft").disabled = false;
 
       if (r.run) {
         var a = r.run.args || [];
@@ -540,6 +561,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       }
       cfgAllRoutes = c.all_routes || {};
       cfgRubricSource = c.rubric_source || "";
+      cfgRoutesError = (c.routes && c.routes.error) || "";
       if (c.backend !== cfgBackend) { cfgBackend = c.backend || ""; syncModel(); }
       else { renderRoutes(); }
       var held = s.held || [];
@@ -619,44 +641,68 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
 
   function refreshRuns() {
     return api("/api/runs").then(function (j) {
-      var pick = $("runPick"), cur = state.logRun;
-      pick.textContent = "";
-      (j.runs || []).forEach(function (r) {
-        var o = el("option", null, when(r.started_at) + (r.ended_at ? "" : " · running") + " · " + (r.args || []).join(" "));
-        o.value = r.id; pick.appendChild(o);
-      });
-      if (!pick.children.length) { var o = el("option", null, "No runs from the dashboard yet"); o.value = ""; pick.appendChild(o); }
-      if (!cur && j.runs && j.runs[0]) { state.logRun = j.runs[0].id; state.logOffset = -1; }
+      var runs = j.runs || [];
+      var sig = runs.map(function (r) {
+        return (r.id || "") + ":" + (r.ended_at ? "1" : "0") + ":" + (r.started_at || "");
+      }).join("|");
+      var pick = $("runPick");
+      if (sig !== state.runsSig) {
+        state.runsSig = sig;
+        pick.textContent = "";
+        runs.forEach(function (r) {
+          var o = el("option", null, when(r.started_at) + (r.ended_at ? "" : " · running") + " · " + (r.args || []).join(" "));
+          o.value = r.id; pick.appendChild(o);
+        });
+        if (!pick.children.length) { var o = el("option", null, "No runs from the dashboard yet"); o.value = ""; pick.appendChild(o); }
+      }
+      if (!state.logRun && runs[0]) { state.logRun = runs[0].id; state.logOffset = -1; }
       pick.value = state.logRun || "";
     }).catch(function () {});
   }
-  $("runPick").onchange = function () { state.logRun = $("runPick").value; state.logOffset = -1; $("log").textContent = ""; pollLog(); };
+  var logBusy = false;
+  var logPending = false;
+  $("runPick").onchange = function () {
+    state.logRun = $("runPick").value; state.logOffset = -1; $("log").textContent = "";
+    if (logBusy) { logPending = true; } else { pollLog(); }
+  };
 
+  function logLineClass(line) {
+    if (/^\[\d+\/(?:\d+|until-stop)\]|^Finished run/.test(line)) return "hi";
+    if (/^(?:submitted|SUBMITTED|OK:)|->\s*submitted\b/.test(line)) return "ok";
+    if (/\b(?:ERROR|Refusing|Stopping)\b|^Error:|->\s*error\b|\breader_errors=[1-9]\d*\b/.test(line)) return "bad";
+    if (/\bfailed\b/i.test(line) && !/\bno\s+failed\b/i.test(line)) return "bad";
+    if (/\berror\b/i.test(line) && !/\b(?:reader_)?errors?\s*[=:]\s*0\b/i.test(line)) return "bad";
+    return null;
+  }
   function appendLog(text) {
     var box = $("log");
     var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     text.split(/(\n)/).forEach(function (part) {
       if (part === "\n") { box.appendChild(document.createTextNode("\n")); return; }
       if (!part) return;
-      var cls = /^\[\d+\/\d+\]|^Finished run/.test(part) ? "hi" : /^(submitted|SUBMITTED|OK:)/.test(part) ? "ok" : /error|ERROR|failed|Refusing|Stopping/.test(part) ? "bad" : null;
+      var cls = logLineClass(part);
       box.appendChild(cls ? el("span", cls, part) : document.createTextNode(part));
     });
     while (box.childNodes.length > 6000) box.removeChild(box.firstChild);
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
-  var logBusy = false;
   function pollLog() {
     if (!state.logRun || logBusy) return;
     logBusy = true;
+    logPending = false;
     var run = state.logRun;
     api("/api/log?run=" + encodeURIComponent(run) + "&offset=" + state.logOffset).then(function (j) {
       if (run !== state.logRun) return;
       if (state.logOffset < 0) $("log").textContent = "";
       if (j.text) appendLog(j.text);
       state.logOffset = j.offset;
-    }).catch(function () {}).then(function () { logBusy = false; });
+    }).catch(function () {}).then(function () {
+      logBusy = false;
+      if (logPending) { logPending = false; pollLog(); }
+    });
   }
 
+  syncUntilStop(); syncModel();
   refreshStatus(); refreshUnits(); refreshRuns().then(pollLog);
   setInterval(refreshStatus, 2000);
   setInterval(pollLog, 1500);

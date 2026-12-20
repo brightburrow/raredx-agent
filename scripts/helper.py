@@ -39,6 +39,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -95,18 +96,24 @@ VF_SID_RE = re.compile(r"^\[([A-Za-z0-9:_.-]{1,40})\] (.*)$")
 # uM/nM/mM/pM/M) and lab concentrations (mg/dL, ng/mL, g/L ...) are not doses and are not flagged.
 _NUM = r"(?:\d+(?:[.,]\d+)?|[⁰¹²³⁴-⁹]+)"
 _SCI = r"(?:\s*(?:[x×*]\s*10\s*(?:\^|e)?\s*[−⁻-]?(?:\d+|[⁰¹²³⁴-⁹]+))|e[+-]?\d+)?"
-_MASS = r"(?:mg|mcg|µg|μg|ug|ng|g|iu|units?|u|ml|µl|μl|ul|mmol|µmol|μmol|umol|nmol|vg|gc|genome copies|vector genomes|cells|pfu|tcid50)"
-_PER = r"(?:kg|m2|m²|day|d|h|hr|hrs|hour|wk|week|month|dose|bw|body ?weight|infusion)"
+_MASS = (
+    r"(?:milligrams?|micrograms?|nanograms?|grams?|millilit(?:er|re)s?|microlit(?:er|re)s?|"
+    r"mg|mcg|µg|μg|ug|ng|g|iu|units?|u|ml|µl|μl|ul|mmol|µmol|μmol|umol|nmol|"
+    r"vg|gc|genome copies|vector genomes|cells|pfu|tcid50)"
+)
+_TIME = r"(?:days?|d|h|hrs?|hours?|wks?|weeks?|months?)"
+_PER = r"(?:kg|m2|m²|" + _TIME + r"|dose|bw|body ?weight|infusion)"
+_CONC_DENOM = r"(?:d?l|ml|µl|μl|ul|m?g|\d+(?:[.,]\d+)?\s*(?:d?l|ml|µl|μl|ul))"
 DOSE_PATTERNS = [
-    # amount per body size or per time: 10 mg/kg, 20 mg/m2, 1.1 x 10^14 vg/kg, 2 g/day, 5 mg·kg−1
-    _NUM + _SCI + r"\s*" + _MASS + r"\s*(?:/|per|·|⋅|\s)\s*" + _PER + r"\b",
-    _NUM + _SCI + r"\s*" + _MASS + r"\s*(?:·|⋅|\s)\s*kg\s*[−⁻-]\s*[1¹]",
-    # amount with a schedule or route: 400 mg daily, 0.5 g twice daily, 10 mg q12h, 300 mg orally
-    _NUM + r"\s*" + _MASS + r"\s*(?:once|twice|thrice|daily|weekly|bid|b\.i\.d|tid|t\.i\.d|qid|qd|q\.d|q\d+h|po|p\.o|iv|i\.v|sc|s\.c|im|i\.m|oral(?:ly)?|intravenous(?:ly)?|subcutaneous(?:ly)?)\b",
-    # a bare drug amount, also hyphenated ("a 10-mg dose"); not a lab concentration such as mg/dL or ng/mL
-    r"(?<![\w.])" + _NUM + r"(?:\s*|-)(?:mg|mcg|µg|μg|ug|ng|iu)\b(?!\s*/\s*(?:d?l|ml|dl)\b)",
+    # amount per body size or per time: 10 mg/kg, 20 mg/m2, 1.1 x 10^14 vg/kg, 2 g/day, 2-g/day, 2 g/24 h, 5 mg·kg−1
+    r"(?<![\w.])" + _NUM + _SCI + r"(?:\s*|-)" + _MASS + r"\s*(?:(?:/|per|·|⋅|\s)\s*" + _PER + r"|(?:/|per)\s*\d+(?:\s*|-)" + _TIME + r")\b",
+    r"(?<![\w.])" + _NUM + _SCI + r"(?:\s*|-)" + _MASS + r"\s*(?:·|⋅|\s)\s*kg\s*[−⁻-]\s*[1¹]",
+    # amount with a schedule or route: 400 mg daily, 10 milligrams daily, 2 grams daily, 0.5 g twice daily, 10 mg q12h, 300 mg orally
+    r"(?<![\w.])" + _NUM + r"(?:\s*|-)" + _MASS + r"\s+(?:once|twice|thrice|daily|weekly|bid|b\.i\.d|tid|t\.i\.d|qid|qd|q\.d|q\d+h|po|p\.o|iv|i\.v|sc|s\.c|im|i\.m|oral(?:ly)?|intravenous(?:ly)?|subcutaneous(?:ly)?)\b",
+    # a bare drug amount, also hyphenated ("a 10-mg dose"); not a lab concentration such as mg/dL, ng/mL, ng/µL, µg/g, or mg/100 mL
+    r"(?<![\w.])" + _NUM + r"(?:\s*|-)(?:milligrams?|micrograms?|nanograms?|mg|mcg|µg|μg|ug|ng|iu)\b(?!\s*/\s*" + _CONC_DENOM + r"\b)",
     # dose units that are doses even without a number next to them
-    r"\b(?:mg|mcg|µg|μg|ug|ng|iu|units?|vg|gc)\s*/\s*(?:kg|m2|m²)\b",
+    r"\b(?:milligrams?|micrograms?|nanograms?|mg|mcg|µg|μg|ug|ng|iu|units?|vg|gc)\s*/\s*(?:kg|m2|m²)\b",
     r"\bvector genomes?\s*(?:/|per)\s*kg\b",
     # radiation doses
     r"(?<![\w.])" + _NUM + r"\s*c?gy\b",
@@ -224,12 +231,24 @@ def _load_json(path: str, default):
 
 
 def _save_json(path: str, obj) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=parent, prefix=os.path.basename(path) + ".", suffix=".tmp", delete=False
+        ) as f:
+            tmp = f.name
+            json.dump(obj, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def record_lease_expiry(uid: str, expires_at: str) -> None:
@@ -763,7 +782,11 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
     if not isinstance(quote, str) or not quote:
         raise ValueError(f"{label}: missing non-empty quote string")
 
-    if isinstance(explicit_start, int) and isinstance(explicit_end, int):
+    if (
+        type(explicit_start) is int
+        and type(explicit_end) is int
+        and 0 <= explicit_start < explicit_end <= len(passage_bytes)
+    ):
         if passage_bytes[explicit_start:explicit_end] == quote.encode("utf-8"):
             return {"start": explicit_start, "end": explicit_end, "quote": quote}
 
@@ -1621,17 +1644,23 @@ def cmd_stats(_args: argparse.Namespace) -> int:
                 ln = ln.strip()
                 if not ln:
                     continue
-                r = json.loads(ln)
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict):
+                    continue
                 by_action[r.get("action", "unknown")] += 1
                 if r.get("action") == "submitted":
                     by_kind[r.get("kind", "unknown")] += 1
                     by_model[r.get("model", "unknown")] += 1
-                    if isinstance(r.get("points"), (int, float)):
+                    if isinstance(r.get("points"), (int, float)) and not isinstance(r.get("points"), bool):
                         submitted_points += r["points"]
-                u = r.get("usage") or {}
-                for k in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"):
-                    if isinstance(u.get(k), int):
-                        total_tokens[k] += u[k]
+                u = r.get("usage")
+                if isinstance(u, dict):
+                    for k in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"):
+                        if type(u.get(k)) is int:
+                            total_tokens[k] += u[k]
 
     summary = {
         "key_tag": key_tag or "not created yet",
@@ -1693,17 +1722,18 @@ def _og_wait_for_task(og, wait_s: int, model: str, kind: str = "") -> dict:
     """og wait until a task is taken, for up to wait_s in all. og wait also wakes, with no task, when a verdict lands on one
     of our hand-ins or when the hub's rules change: wait again after a verdict; stop the run when the rules changed."""
     deadline = time.time() + wait_s
+    rem = float(wait_s)
     while True:
-        left = int(deadline - time.time())
-        if left < 30:
+        if rem < 30:
             raise og.NothingToDo("nothing-to-do", f"no task within {wait_s} s", "", 4, {})
-        take = og.wait(left, model, kind)
+        take = og.wait(int(rem), model, kind)
         if take.get("task"):
             return take
         woke = str(take.get("woke") or "")
         if woke == "doctrine":
             raise og.StopRun("doctrine-changed", f"the rd rules changed (version {take.get('doctrine_version')})",
                              "read the new rules, then update the pin (helper.py check-og)", 2, take)
+        rem = deadline - time.time()
 
 
 def og_kinds_of(kind) -> tuple:
@@ -1735,8 +1765,11 @@ def og_take_task(kind, model: str, level: str = "", wait_s: int = 0, task: str =
         try:
             og.drop(view["task"], _og_kinds().give_back_reason(view["kind"]) if view["kind"] in _og_kinds().GIVE_BACK
                     else f"this client answers {', '.join(kinds)} tasks only", model)
+        except (og.LeaseGone, og.NothingToDo) as e:
+            append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, model, "withdrawn", f"unexpected kind; {e.code}")
+            og_forget(view["task"])
+        else:
             append_run_log(view["task"], view["kind"], str(view["level"] or ""), 0, model, "released", "unexpected kind")
-        finally:
             og_forget(view["task"])
         view["unexpected_kind"] = True
     return view
@@ -1859,7 +1892,8 @@ def og_task_context(task: str, context_bytes: int = 1500) -> tuple:
         if not cid:
             raise ValueError(f"the {kind} task names no claim")
         claim_show = _og().show(cid)  # the pack names the claim by id only: its question and ids come from og show
-        if not _og_kinds().og_counter.claim_of(claim_show).get("subject"):
+        claim = _og_kinds().og_counter.claim_of(claim_show)
+        if not (claim.get("subject") and claim.get("object")):
             raise ValueError(f"og show {cid[:12]} gave no subject and object for the claim")
     return take, source, _og_kinds().context(kind, take, source, context_bytes, claim_show)
 
@@ -1871,6 +1905,8 @@ def cmd_og_show(args: argparse.Namespace) -> int:
     og = _og()
     try:
         _, _, ctx = og_claim_context(args.task, args.context)
+    except og.StopRun as e:
+        return _og_fail(e, args.task)
     except (ValueError, og.OgError) as e:
         print(f"OG_SHOW_ERROR {e}", file=sys.stderr)
         return 2
@@ -1916,6 +1952,9 @@ def cmd_og_build(args: argparse.Namespace) -> int:
     try:
         og.check(args.task, path, args.model)
     except og.OgError as e:
+        errs = e.data.get("errors") if isinstance(e.data, dict) else None
+        for x in (errs or [])[:10] if isinstance(errs, list) else []:
+            print(f"  {x}", file=sys.stderr)
         return _og_fail(e, args.task)
     print(f"OG_PASS {args.task}")
     return 0
@@ -1930,7 +1969,8 @@ def cmd_og_check(args: argparse.Namespace) -> int:
     try:
         res = og.check(args.task, f, args.model)
     except og.OgError as e:
-        for x in (e.data.get("errors") or [])[:10] if isinstance(e.data.get("errors"), list) else []:
+        errs = e.data.get("errors") if isinstance(e.data, dict) else None
+        for x in (errs or [])[:10] if isinstance(errs, list) else []:
             print(f"  {x}", file=sys.stderr)
         return _og_fail(e, args.task)
     print(f"OG_PASS {args.task} {res.get('verdict', 'pass')}")
@@ -1950,9 +1990,17 @@ def cmd_og_submit(args: argparse.Namespace) -> int:
         append_run_log(args.task, kind, level, points, args.model, "withdrawn", f"lease gone: {e.fact[:100]}", args.usage_json)
         og_forget(args.task)
         return _og_fail(e, args.task)
+    except og.StopRun as e:
+        append_run_log(args.task, kind, level, points, args.model, "error", f"submit refused {e.code}: {e.fact[:100]}", args.usage_json)
+        rc = _og_fail(e, args.task)
+        if getattr(args, "raise_stop", False):
+            raise
+        return rc
     except og.OgError as e:
         # not handed in: the task stays held, so the runner can fix the file or drop it
-        append_run_log(args.task, kind, level, points, args.model, "error", f"submit refused {e.code}: {e.fact[:100]}", args.usage_json)
+        retryable = isinstance(e, (og.DoorClosed, og.RetryLater)) or e.exit_code in (5, 75)
+        usage_json = "{}" if (retryable and getattr(args, "omit_retry_usage", False)) else args.usage_json
+        append_run_log(args.task, kind, level, points, args.model, "error", f"submit refused {e.code}: {e.fact[:100]}", usage_json)
         return _og_fail(e, args.task)
     append_run_log(args.task, kind, level, points, args.model, "submitted", args.reason or str(res.get("stage") or ""), args.usage_json)
     og_forget(args.task)
@@ -1969,6 +2017,12 @@ def cmd_og_drop(args: argparse.Namespace) -> int:
         append_run_log(args.task, kind, level, points, args.model, "withdrawn", f"{args.why}; {e.code}", args.usage_json)
         og_forget(args.task)
         return 0
+    except og.StopRun as e:
+        append_run_log(args.task, kind, level, points, args.model, "error", f"drop refused {e.code}: {e.fact[:100]}", args.usage_json)
+        rc = _og_fail(e, args.task)
+        if getattr(args, "raise_stop", False):
+            raise
+        return rc
     except og.OgError as e:
         append_run_log(args.task, kind, level, points, args.model, "error", f"drop refused {e.code}: {e.fact[:100]}", args.usage_json)
         return _og_fail(e, args.task)
@@ -1984,7 +2038,7 @@ def cmd_og_status(args: argparse.Namespace) -> int:
         res = og.status(args.model)
     except og.OgError as e:
         return _og_fail(e)
-    keep = {k: res.get(k) for k in ("tier", "take_limit", "verified", "to_next_tier", "leases", "hand_ins", "off", "trust") if k in res}
+    keep = {k: res.get(k) for k in ("tier", "take_limit", "verified", "to_next_tier", "leases", "hand_ins", "switches", "off", "trust") if k in res}
     print(json.dumps(keep or res, ensure_ascii=False, indent=1)[:6000])
     return 0
 
@@ -2006,8 +2060,10 @@ def cmd_check_og(args: argparse.Namespace) -> int:
         problems.append(f"og {ver} is older than the pinned minimum {pin.get('og_min_version')}: og upgrade --install")
     try:
         doc = og.run_og(["doctrine"], hub=og.HUB)
-        cur = str(doc.get("version") or doc.get("doctrine_version") or "")
-        if pin.get("rd_doctrine_version") and cur and cur != pin["rd_doctrine_version"]:
+        cur = str(doc.get("version") or doc.get("doctrine_version") or "").strip()
+        if not cur:
+            problems.append("could not read the rd rules version: og doctrine --json omitted version/doctrine_version")
+        elif pin.get("rd_doctrine_version") and cur != pin["rd_doctrine_version"]:
             problems.append(f"the rd rules changed: pinned {pin['rd_doctrine_version']}, now {cur}. "
                             "A person reads them (og doctrine --hub rd), updates the rubric, then the pin.")
     except og.OgError as e:
@@ -2034,10 +2090,16 @@ def cmd_init_rubric(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Rare Diseases Map (raredx) deterministic helper")
+    parser = argparse.ArgumentParser(
+        description="Rare Diseases Map (raredx) deterministic helper",
+        allow_abbrev=False,
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_lu = sub.add_parser("lookup", help="Search pinned ontology JSONL tables")
+    def add_sub(name: str, **kw):
+        return sub.add_parser(name, allow_abbrev=False, **kw)
+
+    p_lu = add_sub("lookup", help="Search pinned ontology JSONL tables")
     p_lu.add_argument("prefix", nargs="?", help="Ontology prefix (MONDO, ORPHA, CHEMBL, UNII, RXCUI, UNIPROT, HP)")
     p_lu.add_argument("query", nargs="+", help="One or more terms, synonyms or IDs (quote each); several print one '== <term>' block each")
     p_lu.add_argument("--exact", action="store_true", help="Skip the approximate tier")
@@ -2046,12 +2108,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_lu.add_argument("--include-obsolete", action="store_true", help="Include obsolete terms")
     p_lu.set_defaults(func=cmd_lookup)
 
-    p_tr = sub.add_parser("check-trivial", help="Check if an EXTRACT unit is mathematically guaranteed to be empty")
+    p_tr = add_sub("check-trivial", help="Check if an EXTRACT unit is mathematically guaranteed to be empty")
     p_tr.add_argument("unit", help="Unit ID (e.g. U-0123456789abcdef)")
     p_tr.add_argument("--write", action="store_true", help="Write {\"claims\": []} and validate with rare.sh check")
     p_tr.set_defaults(func=cmd_check_trivial)
 
-    p_ba = sub.add_parser("build-answer", help="Resolve quotes to byte offsets / sids, write answer JSON, and run rare.sh check")
+    p_ba = add_sub("build-answer", help="Resolve quotes to byte offsets / sids, write answer JSON, and run rare.sh check")
     p_ba.add_argument("unit", help="Unit ID (e.g. U-0123456789abcdef)")
     p_ba.add_argument("draft", help="Path to draft JSON file")
     p_ba.add_argument("--unit-file", help="Path to an archived unit JSON for offline replay (skips rare.sh check)")
@@ -2063,7 +2125,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Accept quotes the dose detector flags (only after a person checked it is not a dose)")
     p_ba.set_defaults(func=cmd_build_answer)
 
-    p_sub = sub.add_parser("submit", help="Submit a held unit, auto-beat if needed, log exact metadata, and clean up artifacts")
+    p_sub = add_sub("submit", help="Submit a held unit, auto-beat if needed, log exact metadata, and clean up artifacts")
     p_sub.add_argument("unit", help="Unit ID (e.g. U-0123456789abcdef)")
     p_sub.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL (e.g. claude-sonnet-5-5)")
     p_sub.add_argument("--pnp-link", default="off", choices=["off", "on"], help="PNP_LINK setting (default: off)")
@@ -2074,7 +2136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub.epilog = "exit: 0 sent, 3 withdrawn, 4 refused (repairable), 5 desk unavailable (unit kept), 120 STOPPED"
     p_sub.set_defaults(func=cmd_submit)
 
-    p_rel = sub.add_parser("release", help="Release a held unit, log outcome, and clean up artifacts")
+    p_rel = add_sub("release", help="Release a held unit, log outcome, and clean up artifacts")
     p_rel.add_argument("unit", help="Unit ID")
     p_rel.add_argument("reason", choices=["out_of_time", "other"], help="Release reason passed to rare.sh release")
     p_rel.add_argument("--model", required=True, help="Exact active PNP_MODEL label")
@@ -2083,7 +2145,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rel.add_argument("--usage-json", default="", help="Optional serialized JSON token usage")
     p_rel.set_defaults(func=cmd_release)
 
-    p_nx = sub.add_parser("next", help="Paced rare.sh next; prints NEXT_UNIT <id> <kind> or NEXT_WAIT <s>; releases hypothesize units")
+    p_nx = add_sub("next", help="Paced rare.sh next; prints NEXT_UNIT <id> <kind> or NEXT_WAIT <s>; releases hypothesize units")
     p_nx.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL")
     p_nx.add_argument("--pnp-link", default="off", choices=["off", "on"])
     p_nx.add_argument("--kind", choices=["link", "extract", "review", "verify", "read"])
@@ -2091,7 +2153,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_nx.add_argument("--another", action="store_true", help="Take one more unit while holding one (a handle holds 2 at most)")
     p_nx.set_defaults(func=cmd_next)
 
-    p_bt = sub.add_parser("beat", help="Paced rare.sh beat, only if ~5 min passed since the last renewal; records the new expiry")
+    p_bt = add_sub("beat", help="Paced rare.sh beat, only if ~5 min passed since the last renewal; records the new expiry")
     p_bt.add_argument("unit")
     p_bt.add_argument("--model", required=True, help="Exact model id doing the reading, sent as PNP_MODEL")
     p_bt.add_argument("--pnp-link", default="off", choices=["off", "on"])
@@ -2099,30 +2161,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--force", action="store_true", help="Beat even if the lease was renewed recently")
     p_bt.set_defaults(func=cmd_beat)
 
-    p_sh = sub.add_parser("show", help="rare.sh show <unit> (local, sends nothing)")
+    p_sh = add_sub("show", help="rare.sh show <unit> (local, sends nothing)")
     p_sh.add_argument("unit")
     p_sh.set_defaults(func=cmd_show)
 
-    p_pp = sub.add_parser("paper", help="rare.sh paper <unit>: fetch a READ unit's paper from Europe PMC / NCBI PMC")
+    p_pp = add_sub("paper", help="rare.sh paper <unit>: fetch a READ unit's paper from Europe PMC / NCBI PMC")
     p_pp.add_argument("unit")
     p_pp.set_defaults(func=cmd_paper)
 
-    p_lc = sub.add_parser("link-candidates", help="List pinned ids whose label or synonym equals a LINK unit's mention")
+    p_lc = add_sub("link-candidates", help="List pinned ids whose label or synonym equals a LINK unit's mention")
     p_lc.add_argument("unit")
     p_lc.set_defaults(func=cmd_link_candidates)
 
-    p_cl = sub.add_parser("clean-orphans", help="Delete leftover .answer.json and .draft.json files for non-held units")
+    p_cl = add_sub("clean-orphans", help="Delete leftover .answer.json and .draft.json files for non-held units")
     p_cl.set_defaults(func=cmd_clean_orphans)
 
-    p_up = sub.add_parser("check-upstream", help="Verify rare.sh (and optionally join.txt) match scripts/upstream_pin.json")
+    p_up = add_sub("check-upstream", help="Verify rare.sh (and optionally join.txt) match scripts/upstream_pin.json")
     p_up.add_argument("--check-web", action="store_true", help="Also fetch join.txt over HTTPS and verify its hash")
     p_up.add_argument("--strict", action="store_true", help="Exit 1 if upstream hash changed")
     p_up.set_defaults(func=cmd_check_upstream)
 
-    p_h = sub.add_parser("held", help="List currently held units")
+    p_h = add_sub("held", help="List currently held units")
     p_h.set_defaults(func=cmd_held)
 
-    p_lr = sub.add_parser("log-result", help="Append unit outcome to state/run_log.jsonl")
+    p_lr = add_sub("log-result", help="Append unit outcome to state/run_log.jsonl")
     p_lr.add_argument("--unit", required=True)
     p_lr.add_argument("--kind", required=True)
     p_lr.add_argument("--level", default="")
@@ -2133,14 +2195,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_lr.add_argument("--usage-json", default="")
     p_lr.set_defaults(func=cmd_log_result)
 
-    p_on = sub.add_parser("og-next", help="og next --kind claim (paced); prints OG_TASK <id> <kind> ..., OG_NOTHING, or OG_REFUSED")
+    p_on = add_sub("og-next", help="og next --kind claim (paced); prints OG_TASK <id> <kind> ..., OG_NOTHING, or OG_REFUSED")
     p_on.add_argument("--model", required=True, help="Exact model id doing the reading, sent as OG_MODEL")
     p_on.add_argument("--kind", default="claim", help="Task kind to take (default: claim)")
     p_on.add_argument("--level", default="")
     p_on.add_argument("--wait", type=int, default=0, help="Instead of next: og wait up to this many seconds (no model involved)")
     p_on.set_defaults(func=cmd_og_next)
 
-    p_og = sub.add_parser("og-get", help="Take the next task as the runner does: og next, else og board + og take")
+    p_og = add_sub("og-get", help="Take the next task as the runner does: og next, else og board + og take")
     p_og.add_argument("--model", required=True, help="Exact model id doing the reading, sent as OG_MODEL")
     p_og.add_argument("--kind", default="claim", help="Kinds to take, comma-separated (default: claim; 'all' for every "
                       "kind og-build answers)")
@@ -2148,29 +2210,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_og.add_argument("--wait-s", type=int, default=0, help="When the board is empty, og wait up to this long once")
     p_og.set_defaults(func=cmd_og_get)
 
-    p_oh = sub.add_parser("og-held", help="Claim tasks this workspace holds, with the lease left (local files only)")
+    p_oh = add_sub("og-held", help="Claim tasks this workspace holds, with the lease left (local files only)")
     p_oh.add_argument("--json", action="store_true")
     p_oh.set_defaults(func=cmd_og_held)
 
-    p_ot = sub.add_parser("og-take", help="og take <task>: take one chosen task (from og board or og show); same output as og-next")
+    p_ot = add_sub("og-take", help="og take <task>: take one chosen task (from og board or og show); same output as og-next")
     p_ot.add_argument("task")
     p_ot.add_argument("--model", required=True)
     p_ot.add_argument("--kind", default="claim", help="Give it back unless it is this kind (default: claim)")
     p_ot.set_defaults(func=cmd_og_next, level="", wait=0)
 
-    p_oc = sub.add_parser("og-check", help="og check <task> [<file>]: the hub's door check, run on this machine")
+    p_oc = add_sub("og-check", help="og check <task> [<file>]: the hub's door check, run on this machine")
     p_oc.add_argument("task")
     p_oc.add_argument("file", nargs="?", default="")
     p_oc.add_argument("--model", required=True)
     p_oc.set_defaults(func=cmd_og_check)
 
-    p_osh = sub.add_parser("og-show", help="A held claim task as the reader sees it: ask, ids and the passage, framed as data")
+    p_osh = add_sub("og-show", help="A held claim task as the reader sees it: ask, ids and the passage, framed as data")
     p_osh.add_argument("task")
     p_osh.add_argument("--context", type=int, default=1500, help="Bytes of source shown before and after the passage")
     p_osh.add_argument("--json", action="store_true")
     p_osh.set_defaults(func=cmd_og_show)
 
-    p_ob = sub.add_parser("og-build", help="Quote-only claim draft -> the answer file (exact UTF-8 offsets, schema, rd rules, dose guard)")
+    p_ob = add_sub("og-build", help="Quote-only claim draft -> the answer file (exact UTF-8 offsets, schema, rd rules, dose guard)")
     p_ob.add_argument("task")
     p_ob.add_argument("draft")
     p_ob.add_argument("--allow-dose", action="store_true", help="Owner-approved only: a checked false positive of the dose guard")
@@ -2178,7 +2240,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ob.add_argument("--model", default="")
     p_ob.set_defaults(func=cmd_og_build)
 
-    p_os = sub.add_parser("og-submit", help="og submit <task> [<file>] after a passing og check; logs and forgets the task")
+    p_os = add_sub("og-submit", help="og submit <task> [<file>] after a passing og check; logs and forgets the task")
     p_os.add_argument("task")
     p_os.add_argument("file", nargs="?", default="")
     p_os.add_argument("--model", required=True)
@@ -2186,28 +2248,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_os.add_argument("--usage-json", default="")
     p_os.set_defaults(func=cmd_og_submit)
 
-    p_od = sub.add_parser("og-drop", help="og drop <task> --why <reason>: give a task back; logs and forgets it")
+    p_od = add_sub("og-drop", help="og drop <task> --why <reason>: give a task back; logs and forgets it")
     p_od.add_argument("task")
     p_od.add_argument("why")
     p_od.add_argument("--model", required=True)
     p_od.add_argument("--usage-json", default="")
     p_od.set_defaults(func=cmd_og_drop)
 
-    p_ost = sub.add_parser("og-status", help="og status: tier, leases, hand-ins and any switch that is off")
+    p_ost = add_sub("og-status", help="og status: tier, leases, hand-ins and any switch that is off")
     p_ost.add_argument("--model", default="")
     p_ost.set_defaults(func=cmd_og_status)
 
-    p_co = sub.add_parser("check-og", help="Compare the installed og and the rd rules version with scripts/upstream_pin.json")
+    p_co = add_sub("check-og", help="Compare the installed og and the rd rules version with scripts/upstream_pin.json")
     p_co.add_argument("--strict", action="store_true")
     p_co.set_defaults(func=cmd_check_og)
 
-    p_ir = sub.add_parser("init-rubric", help="Seed private starter rubrics in state/rubrics/ from OpenGoat schema and doctrine")
+    p_ir = add_sub("init-rubric", help="Seed private starter rubrics in state/rubrics/ from OpenGoat schema and doctrine")
     p_ir.add_argument("--dir", default="", help="Target rubric directory (default: state/rubrics/)")
     p_ir.add_argument("--force", action="store_true", help="Overwrite existing rubric files")
     p_ir.add_argument("--no-doctrine", action="store_true", help="Schema only (do not call `og doctrine --hub rd`)")
     p_ir.set_defaults(func=cmd_init_rubric)
 
-    p_st = sub.add_parser("stats", help="Show persistent run summary")
+    p_st = add_sub("stats", help="Show persistent run summary")
     p_st.set_defaults(func=cmd_stats)
     return parser
 

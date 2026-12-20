@@ -1,6 +1,7 @@
 """Offline tests for the local model server backends (MTPLX, LM Studio): a fake OpenAI-compatible server
 on 127.0.0.1 plays scripted replies; nothing reaches a real model or the desk."""
 
+import http.client
 import io
 import json
 import os
@@ -168,6 +169,25 @@ class TestSolveLoop(SolveCase):
         status, text, _, _ = self.solve(srv)
         self.assertEqual((status, text), ("SUCCESS", "RELEASE:identifiable patient"))
 
+    def test_built_ok_wins_over_release_line_in_solve(self):
+        srv = self.server([
+            reply(tool_calls=[call("build_answer", {"draft": {"claims": []}})]),
+            reply("Answer built OK.\nRELEASE: only needed if text has patient data\nDONE"),
+        ])
+        status, text, _, _ = self.solve(srv)
+        self.assertEqual((status, text), ("SUCCESS", "DONE"))
+
+    def test_http_200_error_without_choices_is_error_in_chat_and_solve(self):
+        srv = self.server([(200, {"error": {"message": "context length exceeded"}}),
+                           (200, {"error": {"message": "context length exceeded"}})])
+        st_c, msg_c, _, _ = local_llm.chat(base_url=srv.base_url, model="m",
+                                           messages=[{"role": "user", "content": "hi"}], timeout_s=10)
+        self.assertEqual(st_c, "ERROR")
+        self.assertIn("context length exceeded", msg_c)
+        st_s, msg_s, _, _ = self.solve(srv)
+        self.assertEqual(st_s, "ERROR")
+        self.assertIn("context length exceeded", msg_s)
+
     def test_json_in_text_is_built(self):
         srv = self.server([reply('Here is my answer:\n```json\n{"claims": []}\n```')])
         status, text, _, _ = self.solve(srv)
@@ -229,6 +249,7 @@ class TestSolveLoop(SolveCase):
 class TestTools(SolveCase):
     def test_bad_tool_calls_never_reach_the_helper(self):
         for name, args in (("lookup", {"kind": "anything", "names": ["x"]}), ("lookup", {"kind": "target", "names": []}),
+                           ("lookup", {"kind": "drug", "names": 123}), ("lookup", {"kind": "drug", "names": [None, 42]}),
                            ("build_answer", {"draft": "not json"}), ("build_answer", {"draft": [1]}),
                            ("shell", {"cmd": "cat .pnp/key"}), ("lookup", "{broken")):
             text, ok = self.dispatch(name, args)
@@ -256,11 +277,44 @@ class TestHelpers(unittest.TestCase):
     def test_strip_thinking_and_extract_json(self):
         self.assertEqual(local_llm.strip_thinking("<think>a\nb</think>\nDONE"), "DONE")
         self.assertEqual(local_llm.strip_thinking("reasoning only</think>DONE"), "DONE")
+        # Case-insensitive <THINK> / <thought>, multiple orphan closing tags, and unclosed tails
+        self.assertEqual(local_llm.strip_thinking("<THINK>draft {\"stated\":\"stated\"}</THINK>{\"stated\":\"not_stated\"}"),
+                         '{"stated":"not_stated"}')
+        self.assertEqual(local_llm.strip_thinking("<thought>scratch</thought>\n{\"stated\":\"not_stated\"}"),
+                         '{"stated":"not_stated"}')
+        self.assertEqual(local_llm.strip_thinking("a</think>b</think>{\"stated\":\"not_stated\"}"),
+                         '{"stated":"not_stated"}')
+        self.assertEqual(local_llm.strip_thinking("scratch</THOUGHT>DONE"), "DONE")
+        self.assertEqual(local_llm.strip_thinking('<think>consider {"stated":"stated"}\nRELEASE: bad'), "")
+        self.assertEqual(local_llm.strip_thinking('prefix <thought>truncated {"a": 1}'), "prefix")
         self.assertEqual(local_llm.extract_json_object('x {"id": "MONDO:1"} y'), {"id": "MONDO:1"})
         self.assertEqual(local_llm.extract_json_object('note {not json} then {"a": 1} and {"b": 2}'), {"a": 1})
         self.assertEqual(local_llm.extract_json_object('prose {x}\n```json\n{"stated": "not_stated"}\n```\ntrailing }'),
                          {"stated": "not_stated"})
         self.assertIsNone(local_llm.extract_json_object("no json here"))
+
+    def test_http_json_wraps_http_exception_as_local_server_error(self):
+        class BrokenResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                raise http.client.IncompleteRead(b"partial")
+
+        class BrokenOpener:
+            def open(self, req, timeout=None):
+                return BrokenResp()
+
+        with mock.patch.object(local_llm, "_opener", return_value=BrokenOpener()):
+            with self.assertRaises(local_llm.LocalServerError):
+                local_llm.http_json("http://127.0.0.1:8000/v1/models")
+
+    def test_server_settings_rejects_bare_string_launch(self):
+        with self.assertRaises(local_llm.LocalServerError):
+            local_llm.server_settings({"local_servers": {"lmstudio": {"launch": "llama-server -m foo"}}}, "lmstudio")
 
     def test_schema_section(self):
         with open(os.path.join(ROOT, ".agents", "skills", "raredx-worker", "references", "unit-schemas.md"),
@@ -337,6 +391,13 @@ class TestRouting(unittest.TestCase):
         srv = FakeServer(models=["mtplx-qwen38-27b-optimized-speed"])  # no LM Studio REST API: falls back to /v1/models
         try:
             self.assertEqual(local_llm.detect_served_model("lmstudio", srv.base_url), "mtplx-qwen38-27b-optimized-speed")
+        finally:
+            srv.close()
+        # LM Studio REST API returns 200 with 0 loaded models: must return "" instead of unloaded model from /v1/models
+        srv = FakeServer(models=["downloaded-but-unloaded"],
+                         lmstudio_models=[{"id": "downloaded-but-unloaded", "type": "llm", "state": "not-loaded"}])
+        try:
+            self.assertEqual(local_llm.detect_served_model("lmstudio", srv.base_url), "")
         finally:
             srv.close()
         with self.assertRaises(local_llm.LocalServerError):
