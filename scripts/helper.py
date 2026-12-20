@@ -54,6 +54,7 @@ DATA_DIR = os.path.join(REPO_DIR, "data")
 PNP_DIR = os.path.join(REPO_DIR, ".pnp")
 RX_DIR = os.path.join(PNP_DIR, "raredx")
 STATE_DIR = os.path.join(WORKSPACE, "state")
+TABLES_DIR = os.path.join(STATE_DIR, "tables")
 ARCHIVE_DIR = os.path.join(STATE_DIR, "eval_archive")
 RUN_LOG = os.path.join(STATE_DIR, "run_log.jsonl")
 CONFIG_PATH = os.path.join(STATE_DIR, "config.json")
@@ -163,8 +164,17 @@ def sanitize_tag(tag: str) -> str:
     return cleaned or "baseline"
 
 
+def _table_path(prefix: str) -> str:
+    legacy = os.path.join(DATA_DIR, f"release.{prefix}.jsonl")
+    if DATA_DIR == os.path.join(REPO_DIR, "data"):
+        local = os.path.join(TABLES_DIR, f"release.{prefix}.jsonl")
+        if os.path.isfile(local):
+            return local
+    return legacy
+
+
 def load_table(prefix: str) -> list:
-    path = os.path.join(DATA_DIR, f"release.{prefix}.jsonl")
+    path = _table_path(prefix)
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Missing ontology table: {path}")
     rows = []
@@ -434,9 +444,10 @@ _TABLE_CACHE: dict = {}
 
 
 def _table(prefix: str) -> list:
-    if prefix not in _TABLE_CACHE:
-        _TABLE_CACHE[prefix] = load_table(prefix)
-    return _TABLE_CACHE[prefix]
+    key = (prefix, _table_path(prefix))
+    if key not in _TABLE_CACHE:
+        _TABLE_CACHE[key] = load_table(prefix)
+    return _TABLE_CACHE[key]
 
 
 def _approx_tokens(norm: str) -> list:
@@ -1877,7 +1888,7 @@ def _og_kinds():
     return og_kinds
 
 
-def og_task_context(task: str, context_bytes: int = 1500) -> tuple:
+def og_task_context(task: str, context_bytes: int = 4000) -> tuple:
     """(take, source bytes, context) of a held task of a kind this workspace answers (og_kinds.SUPPORTED)."""
     take = og_load_take(task)
     if not take:
@@ -1914,7 +1925,7 @@ def cmd_og_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def og_build(task: str, draft: dict, allow_dose: bool = False, context_bytes: int = 1500) -> tuple:
+def og_build(task: str, draft: dict, allow_dose: bool = False, context_bytes: int = 4000) -> tuple:
     """Build and write the answer of a held task. Returns (answer path, answer, warnings); raises ValueError
     (og_kinds.NothingStated when a paper draft records no pair)."""
     og = _og()
@@ -2089,6 +2100,26 @@ def cmd_init_rubric(args) -> int:
     return 0
 
 
+def cmd_sync_tables(args) -> int:
+    import og_claim
+    import ontology_tables
+    only = [x.strip() for x in (args.only or "").split(",") if x.strip()] or None
+    try:
+        summary = ontology_tables.sync_tables(
+            tables_dir=args.dir or TABLES_DIR,
+            only=only,
+            force=bool(args.force),
+            timeout_s=int(args.timeout or 120),
+        )
+    except (ValueError, OSError) as e:
+        print(f"SYNC_TABLES_ERROR: {e}", file=sys.stderr)
+        return 2
+    _TABLE_CACHE.clear()
+    og_claim.clear_id_name_cache()
+    print("TABLES_SYNCED " + " ".join(f"{k}={v}" for k, v in summary.items()))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Rare Diseases Map (raredx) deterministic helper",
@@ -2228,7 +2259,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_osh = add_sub("og-show", help="A held claim task as the reader sees it: ask, ids and the passage, framed as data")
     p_osh.add_argument("task")
-    p_osh.add_argument("--context", type=int, default=1500, help="Bytes of source shown before and after the passage")
+    p_osh.add_argument("--context", type=int, default=4000, help="Bytes of source shown before and after the passage")
     p_osh.add_argument("--json", action="store_true")
     p_osh.set_defaults(func=cmd_og_show)
 
@@ -2268,6 +2299,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_ir.add_argument("--force", action="store_true", help="Overwrite existing rubric files")
     p_ir.add_argument("--no-doctrine", action="store_true", help="Schema only (do not call `og doctrine --hub rd`)")
     p_ir.set_defaults(func=cmd_init_rubric)
+
+    p_stbl = add_sub("sync-tables", help="Download open-access HGNC/HPO/MONDO/ORPHA/GO ontology tables into state/tables/")
+    p_stbl.add_argument("--dir", default="", help="Target directory (default: state/tables/)")
+    p_stbl.add_argument("--only", default="", help="Comma-separated subset: HGNC,HP,MONDO,ORPHA,GO")
+    p_stbl.add_argument("--force", action="store_true", help="Re-download existing tables")
+    p_stbl.add_argument("--timeout", type=int, default=120, help="HTTP download timeout per file in seconds")
+    p_stbl.set_defaults(func=cmd_sync_tables)
 
     p_st = add_sub("stats", help="Show persistent run summary")
     p_st.set_defaults(func=cmd_stats)

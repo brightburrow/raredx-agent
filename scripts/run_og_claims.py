@@ -910,7 +910,8 @@ def main(argv=None) -> int:
     ap.add_argument("--level", default="")
     ap.add_argument("--kind", default="", help="Only these kinds, comma-separated (default: every kind the runner answers: "
                     + ", ".join(og_kinds.SUPPORTED) + ")")
-    ap.add_argument("--context-bytes", type=int, default=1500, help="Source shown before and after the passage")
+    ap.add_argument("--context-bytes", type=int, default=og_kinds.og_claim.DEFAULT_CONTEXT_BYTES,
+                    help="Source shown before and after the passage")
     ap.add_argument("--wait-s", type=int, default=0, help="When the board is empty, og wait up to this long once")
     ap.add_argument("--timeout", default="15m", help="Per reader turn")
     ap.add_argument("--claude-bin", default="")
@@ -1039,7 +1040,7 @@ DETACH_LABEL = "com.raredx.og-claims"
 
 
 def detach_command(rest: list) -> list:
-    return [sys.executable, os.path.abspath(__file__)] + list(rest)
+    return [sys.executable, "-u", os.path.abspath(__file__)] + list(rest)
 
 
 def _config_api_key_envs(rest: list) -> list:
