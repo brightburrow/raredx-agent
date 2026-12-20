@@ -116,7 +116,7 @@ CLAIM_SCHEMA = {
     "additionalProperties": False,
 }
 
-DEFAULT_CONTEXT_BYTES = 4000
+DEFAULT_CONTEXT_BYTES = 16000
 
 
 def _type_of(v) -> str:
