@@ -2020,6 +2020,19 @@ def cmd_check_og(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_init_rubric(args) -> int:
+    import og_kinds
+    res = og_kinds.init_rubrics(
+        target_dir=args.dir or "",
+        force=bool(args.force),
+        include_doctrine=not bool(args.no_doctrine),
+    )
+    for key, info in res.items():
+        print(f"RUBRIC_{info['status'].upper()} {key}: {info['path']}")
+    print("Edit these local (gitignored) files to define your own reading rubric, then test with `python3 scripts/og_kit.py run`.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Rare Diseases Map (raredx) deterministic helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2187,6 +2200,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_co = sub.add_parser("check-og", help="Compare the installed og and the rd rules version with scripts/upstream_pin.json")
     p_co.add_argument("--strict", action="store_true")
     p_co.set_defaults(func=cmd_check_og)
+
+    p_ir = sub.add_parser("init-rubric", help="Seed private starter rubrics in state/rubrics/ from OpenGoat schema and doctrine")
+    p_ir.add_argument("--dir", default="", help="Target rubric directory (default: state/rubrics/)")
+    p_ir.add_argument("--force", action="store_true", help="Overwrite existing rubric files")
+    p_ir.add_argument("--no-doctrine", action="store_true", help="Schema only (do not call `og doctrine --hub rd`)")
+    p_ir.set_defaults(func=cmd_init_rubric)
 
     p_st = sub.add_parser("stats", help="Show persistent run summary")
     p_st.set_defaults(func=cmd_stats)

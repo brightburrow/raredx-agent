@@ -138,14 +138,49 @@ class TestCounterBuilder(unittest.TestCase):
 
 
 class TestKinds(unittest.TestCase):
-    def test_rubrics(self):
-        paper = og_kinds.rubric("paper")
-        self.assertIn("# Paper rubric", paper)
-        for t in og_kinds.PAPER_FROM_CLAIM:
-            self.assertIn("## " + t, paper)
-        self.assertNotIn("## stated (required)", paper)
-        self.assertEqual(og_kinds.rubric("recheck"), og_kinds.rubric("claim"))
-        self.assertIn("# Counter rubric", og_kinds.rubric("counter"))
+    def test_rubrics_custom_dir_and_minimal_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            # 1. Empty rubric dir -> minimal schema prompt (no committed template required)
+            og_kinds.clear_cache()
+            claim_min = og_kinds.rubric("claim", rubric_dir=d, include_doctrine=False)
+            self.assertIn("minimal schema prompt", claim_min)
+            self.assertIn('"stated"', claim_min)
+            self.assertIn("RELEASE:", claim_min)
+            self.assertEqual(og_kinds.rubric("recheck", rubric_dir=d, include_doctrine=False), claim_min)
+            self.assertIn("Paper task (minimal schema prompt)",
+                          og_kinds.rubric("paper", rubric_dir=d, include_doctrine=False))
+            self.assertIn("Counter task (minimal schema prompt)",
+                          og_kinds.rubric("counter", rubric_dir=d, include_doctrine=False))
+            self.assertEqual(og_kinds.rubric_source("claim", rubric_dir=d, include_doctrine=False), "minimal-schema")
+
+            # 2. init_rubrics seeds starter files and refuses overwrite unless force=True
+            seeded = og_kinds.init_rubrics(target_dir=d, force=False, include_doctrine=False)
+            self.assertEqual({k: v["status"] for k, v in seeded.items()},
+                             {"claim": "created", "paper": "created", "counter": "created"})
+            again = og_kinds.init_rubrics(target_dir=d, force=False, include_doctrine=False)
+            self.assertEqual({k: v["status"] for k, v in again.items()},
+                             {"claim": "exists", "paper": "exists", "counter": "exists"})
+            forced = og_kinds.init_rubrics(target_dir=d, force=True, include_doctrine=False)
+            self.assertEqual({k: v["status"] for k, v in forced.items()},
+                             {"claim": "overwritten", "paper": "overwritten", "counter": "overwritten"})
+
+            # 3. Custom user rubric files splice PAPER_FROM_CLAIM sections cleanly
+            with open(os.path.join(d, "claim-rubric.md"), "w", encoding="utf-8") as f:
+                f.write("# Custom claim\n\n## stated (required)\nS\n\n"
+                        "## relation (what the subject does to the object)\nR\n\n"
+                        "## effect\nE\n\n## Traps\nT\n")
+            with open(os.path.join(d, "paper-rubric.md"), "w", encoding="utf-8") as f:
+                f.write("# Paper rubric\n\nP\n")
+            with open(os.path.join(d, "counter-rubric.md"), "w", encoding="utf-8") as f:
+                f.write("# Counter rubric\n\nC\n")
+            og_kinds.clear_cache()
+            paper = og_kinds.rubric("paper", rubric_dir=d)
+            self.assertIn("# Paper rubric", paper)
+            for t in og_kinds.PAPER_FROM_CLAIM:
+                self.assertIn("## " + t, paper)
+            self.assertNotIn("## stated (required)", paper)
+            self.assertEqual(og_kinds.rubric("recheck", rubric_dir=d), og_kinds.rubric("claim", rubric_dir=d))
+            self.assertIn("# Counter rubric", og_kinds.rubric("counter", rubric_dir=d))
 
     def test_hunt_is_given_back_with_its_reason(self):
         self.assertIn("pins no papers", og_kinds.give_back_reason("hunt"))

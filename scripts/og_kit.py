@@ -205,7 +205,7 @@ def run(args) -> int:
     if args.backend in ("lmstudio", "mtplx") and args.backend not in (real_cfg.get("local_servers") or {}):
         print(f"Note: no local_servers.{args.backend} in {src_cfg}: using the built-in defaults (pass --config "
               "with the config that names your server's port and model)", file=sys.stderr)
-    cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing", "gemini_handoff") if k in real_cfg}
+    cfg = {k: real_cfg[k] for k in ("local_servers", "og_routing", "gemini_handoff", "rubric_dir", "omit_note") if k in real_cfg}
     cfg.update({"owner_approved": True, "max_units_per_run": len(index)})  # offline: no hub, nothing handed in
     cfg_path = os.path.join(state, "config.json")
     with open(cfg_path, "w", encoding="utf-8") as f:
@@ -214,9 +214,12 @@ def run(args) -> int:
     for flag, v in (("--model", args.model), ("--effort", args.effort), ("--timeout", args.timeout),
                     ("--claude-bin", getattr(args, "claude_bin", "")), ("--agy-bin", getattr(args, "agy_bin", "")),
                     ("--gemini-handoff-bin", getattr(args, "gemini_handoff_bin", "")),
-                    ("--handoff-mode", getattr(args, "handoff_mode", ""))):
+                    ("--handoff-mode", getattr(args, "handoff_mode", "")),
+                    ("--rubric-dir", getattr(args, "rubric_dir", ""))):
         if v:
             argv += [flag, v]
+    if getattr(args, "no_note", False):
+        argv.append("--no-note")
     if getattr(args, "workers", 1) and int(args.workers) > 1:
         argv += ["--workers", str(int(args.workers))]
     print(f"Kit folder: {workdir} ({len(index)} tasks)")
@@ -319,6 +322,8 @@ def main(argv=None) -> int:
     pr.add_argument("--workers", type=int, default=1)
     pr.add_argument("--config", default="", help="Read local_servers and og_routing from this config "
                                                  "(default: state/config.json of this checkout)")
+    pr.add_argument("--rubric-dir", default="", help="Optional directory containing user-local rubric markdown files")
+    pr.add_argument("--no-note", action="store_true", help="Strip optional `note` field from claim/recheck answers")
     pr.add_argument("--model", default="")
     pr.add_argument("--effort", default="")
     pr.add_argument("--timeout", default="")

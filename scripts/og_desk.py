@@ -22,6 +22,7 @@ machine every 3.5 s across processes, as with rare.sh.
 
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -199,6 +200,19 @@ def status(model: str = "") -> dict:
     return run_og(["status"], model=model)
 
 
+def doctrine(hub: str = HUB, timeout: float = 30.0) -> str:
+    """Plain text of `og doctrine --hub <hub>` (no JSON), or '' when og is unavailable or mocked. Read-only."""
+    if os.environ.get("FAKE_OG_DIR") or os.environ.get("FAKE_OG_KIT"):
+        return ""
+    try:
+        exe = og_bin()
+        cmd = [exe, "doctrine"] + (["--hub", hub] if hub else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "").strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError, StopRun):
+        return ""
+
+
 def next_task(kind: str = DEFAULT_KIND, model: str = "", level: str = "") -> dict:
     """Take the task that most needs work. Returns og's take answer: task, lease, pack, closure_dir, file."""
     args = ["next"]
@@ -257,17 +271,21 @@ def switched_off_kinds(status_answer: dict, hub: str = HUB) -> set:
     return out
 
 
-def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: bool = False) -> list:
+def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: bool = False,
+             randomize: bool = False, rng=None) -> list:
     """Ids of tasks this account can take now. The door has the last word (race-cap).
     kind is one kind, a tuple of kinds, or empty for any kind.
 
     Default (priority=False): fewest live holders first, then fewest dead ends.
     Opt-in (priority=True): prefer uncontested seats (live.leased == 0), clean tasks (dead_ends == 0),
-    higher expected value/yield kinds (counter -> claim -> recheck -> paper), higher price, and fewest
-    seats left so agreed sets close quickly without racing another active reader.
+    fresh low-race tasks (race <= 6) ahead of deeply contested dispute queues, higher expected value/yield
+    kinds (counter -> claim -> recheck -> paper), higher price, and fewest existing holders.
+    When randomize=True, ties within the same priority/holder bucket are broken randomly so independent
+    users of this harness spread across the open board instead of taking the same task ids in lockstep.
     """
     kinds = tuple(kind) if isinstance(kind, (list, tuple)) else ((kind,) if kind else ())
     rows = board_answer.get("tasks") if isinstance(board_answer.get("tasks"), list) else []
+    picker = rng if rng is not None else random
     ok = []
     for r in rows:
         if not isinstance(r, dict) or r.get("you") != "takeable" or (kinds and r.get("kind") not in kinds):
@@ -277,23 +295,28 @@ def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: b
             continue
         held = live.get("holders") if isinstance(live.get("holders"), int) else r.get("holders") or 0
         dead_ends = r.get("dead_ends") or 0
+        tie = picker.random() if randomize else r["id"]
         if not priority:
-            ok.append((held, dead_ends, r["id"]))
+            ok.append((held, dead_ends, tie, r["id"]))
         else:
             leased = live.get("leased") if isinstance(live.get("leased"), int) else (r.get("leased") or 0)
             race = r.get("race") if isinstance(r.get("race"), int) and r.get("race") > 0 else 0
             seats_left = max(0, race - held) if race else 99
             contested = 1 if (leased > 0 and (race == 0 or leased >= seats_left)) else 0
+            crowded_race = 1 if race > 6 else 0
             kind_rank = KIND_PRIORITY.get(str(r.get("kind") or "").lower(), 9)
             price = float(r.get("price") or 0)
             ok.append((
                 contested,
                 1 if leased > 0 else 0,
                 1 if dead_ends > 0 else 0,
+                crowded_race,
                 kind_rank,
                 -price,
+                held,
                 seats_left,
                 dead_ends,
+                tie,
                 r["id"],
             ))
     return [row[-1] for row in sorted(ok)[:limit]]

@@ -6,7 +6,7 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
 
 - `AGENTS.md` — always-on workspace rules, loaded by Antigravity and by Claude Code through `CLAUDE.md`.
 - `CLAUDE.md`, `.claude/settings.json`, `.claude/skills/raredx-worker` — Claude Code entry points: imports `AGENTS.md`, permission rules, and the shared skill.
-- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`) and the rubrics (`references/claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`). `compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
+- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`). User-local rubrics live in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`; seed starters with `python3 scripts/helper.py init-rubric`). `references/compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
 - `scripts/run_og_claims.py` — the multi-kind runner (`claim`, `recheck`, `paper`, `counter`; gives `hunt` back). Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`, default `gemini-4-hydrogen` medium), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
 - `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `check-og`, `stats`.
 - `scripts/og_desk.py` — runs `og --json`, maps its exit codes, ends the run on og's stop answers.

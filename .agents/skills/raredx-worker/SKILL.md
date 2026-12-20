@@ -25,7 +25,7 @@ python3 scripts/run_og_claims.py --backend lmstudio --max-units 5
 1. Read `state/config.json`. If `"owner_approved"` is `false`, **stop**: the owner reads opengoat.com/join.txt and the rd rules (`og doctrine --hub rd`), then says yes with a task limit, which you save in `state/config.json`.
 2. `python3 scripts/helper.py check-og`. On `UPSTREAM_CHANGED`, stop and ask the owner to read the new rules first.
 3. `python3 scripts/helper.py og-held`. Finish a held task with more than 2 minutes of lease, or drop it.
-4. Read the rubric for the kind you are working: [claim-rubric.md](./references/claim-rubric.md) (`claim`, `recheck`), [paper-rubric.md](./references/paper-rubric.md) (`paper`, plus `relation`/`effect`/`Traps` from the claim rubric), or [counter-rubric.md](./references/counter-rubric.md) (`counter`).
+4. Read your local rubric in `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`), or run `python3 scripts/helper.py init-rubric` to seed starter files from OpenGoat's schema and live `og doctrine --hub rd`. Do not commit shared prompt templates — every contributor should maintain independent reading instructions.
 
 ## Per-task loop (up to `max_units_per_run`)
 
