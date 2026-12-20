@@ -54,6 +54,7 @@ BACKENDS = ("claude", "agy", "gemini-handoff", "mtplx", "lmstudio")
 LOCAL_BACKENDS = ("mtplx", "lmstudio")
 EFFORTS = ("low", "medium", "high", "xhigh")
 MAX_UNITS_CEILING = 500
+MAX_WORKERS = 16
 LOG_CHUNK = 64 * 1024
 
 sys.path.insert(0, SCRIPTS_DIR)
@@ -199,15 +200,33 @@ def summarize(rows: list) -> dict:
 def config_view() -> dict:
     cfg = load_json(CONFIG_PATH, None)
     if not isinstance(cfg, dict):
-        return {"exists": False, "owner_approved": False, "max_units_per_run": 5, "backend": "", "routes": {}}
+        return {
+            "exists": False, "owner_approved": False, "max_units_per_run": 5,
+            "backend": "", "routes": {}, "all_routes": {}, "omit_note": False, "rubric_source": "",
+        }
     routes = {}
+    all_routes = {}
     backend = ""
+    rubric_source = ""
     try:
+        import og_kinds
         import run_og_claims as roc  # local import: it reads nothing at import time
         backend = roc.default_backend(cfg)
-        r = roc.claim_route(cfg, backend)  # no request to a local server here (this runs on every refresh)
-        routes["claim"] = {"model": r.get("model") or "loaded model", "effort": r.get("effort") or "",
-                           "pnp_model": r.get("pnp_model") or ""}
+        for b in BACKENDS:
+            r = roc.claim_route(cfg, b)  # no request to a local server here (this runs on every refresh)
+            all_routes[b] = {
+                "model": r.get("model") or "loaded model",
+                "effort": r.get("effort") or "",
+                "pnp_model": r.get("pnp_model") or "",
+            }
+        routes["claim"] = dict(all_routes[backend])
+        rdir = str(cfg.get("rubric_dir") or "").strip()
+        rpath = og_kinds.rubric_path("claim", rdir)
+        if rpath:
+            rel = os.path.relpath(rpath, WORKSPACE)
+            rubric_source = rel if not rel.startswith("..") else rpath
+        else:
+            rubric_source = "minimal schema + doctrine fallback"
     except Exception as exc:  # noqa: BLE001 - the page still works without the routes
         routes = {"error": str(exc)[:200]}
     return {
@@ -216,14 +235,18 @@ def config_view() -> dict:
         "max_units_per_run": int(cfg.get("max_units_per_run") or 5),
         "backend": backend,
         "routes": routes,
+        "all_routes": all_routes,
+        "omit_note": bool(cfg.get("omit_note", False)),
+        "rubric_source": rubric_source,
     }
 
 
-def route_pnp_model(kind: str = "claim") -> str:
+def route_pnp_model(kind: str = "claim", backend: str = "") -> str:
     """The OG_MODEL a drop of a held task should report (the model that would read it)."""
     view = config_view()
-    r = (view.get("routes") or {}).get("claim") or {}
-    return r.get("pnp_model") or ("unknown" if view.get("backend") in LOCAL_BACKENDS else "claude-sonnet-5-5")
+    b = (backend or "").strip().lower() or view.get("backend") or ""
+    r = (view.get("all_routes") or {}).get(b) or (view.get("routes") or {}).get("claim") or {}
+    return r.get("pnp_model") or ("unknown" if b in LOCAL_BACKENDS else "claude-sonnet-5-5")
 
 
 # ----------------------------------------------------------------------------- processes
@@ -291,14 +314,20 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
     """Validate the form and turn it into run_og_claims.py arguments. Raises ValueError on bad input.
 
     cfg_backend is the backend state/config.json picks, used when the form leaves the backend to the config."""
-    try:
+    until_stop = bool(opts.get("until_stop"))
+    if until_stop:
+        cmd = [sys.executable, "-u", RUNNER_PY, "--until-stop"]
+    else:
         raw = opts.get("max_units")
-        n = int(cfg_cap if raw is None or raw == "" else raw)
-    except (TypeError, ValueError):
-        raise ValueError("Tasks must be a whole number.")
-    if not 1 <= n <= MAX_UNITS_CEILING:
-        raise ValueError(f"Tasks must be between 1 and {MAX_UNITS_CEILING}.")
-    cmd = [sys.executable, "-u", RUNNER_PY, "--max-units", str(n)]
+        if isinstance(raw, bool):
+            raise ValueError("Tasks must be a whole number.")
+        try:
+            n = int(cfg_cap if raw is None or raw == "" else raw)
+        except (TypeError, ValueError):
+            raise ValueError("Tasks must be a whole number.")
+        if not 1 <= n <= MAX_UNITS_CEILING:
+            raise ValueError(f"Tasks must be between 1 and {MAX_UNITS_CEILING}.")
+        cmd = [sys.executable, "-u", RUNNER_PY, "--max-units", str(n)]
     backend = (opts.get("backend") or "").strip().lower()
     if backend:
         if backend not in BACKENDS:
@@ -339,6 +368,24 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "") -> list:
         dedup = [k for k in KINDS if k in picked]
         if dedup and len(dedup) < len(KINDS):
             cmd += ["--kind", ",".join(dedup)]
+    if opts.get("board_priority"):
+        cmd.append("--board-priority")
+    if opts.get("skip_switched_off"):
+        cmd.append("--skip-switched-off")
+    if opts.get("no_note"):
+        cmd.append("--no-note")
+    raw_workers = opts.get("workers")
+    if raw_workers is not None and raw_workers != "":
+        if isinstance(raw_workers, bool):
+            raise ValueError(f"Workers must be between 1 and {MAX_WORKERS}.")
+        try:
+            w = int(raw_workers)
+        except (TypeError, ValueError):
+            raise ValueError(f"Workers must be between 1 and {MAX_WORKERS}.")
+        if not 1 <= w <= MAX_WORKERS:
+            raise ValueError(f"Workers must be between 1 and {MAX_WORKERS}.")
+        if w > 1:
+            cmd += ["--workers", str(w)]
     return cmd
 
 
@@ -417,6 +464,7 @@ class Runner:
                                              stdin=subprocess.DEVNULL, env=env, start_new_session=True)
             finally:
                 logf.close()
+            eff_backend = (opts.get("backend") or "").strip().lower() or cfg.get("backend") or "claude"
             self.stopping = ""
             self.note = ""
             self.current = {
@@ -425,6 +473,7 @@ class Runner:
                 "started_at": now_iso(),
                 "ended_at": None,
                 "exit_code": None,
+                "backend": eff_backend,
                 "args": [a for a in cmd[3:]],
                 "log": os.path.relpath(log_path, WORKSPACE),
                 "result": "",
@@ -474,6 +523,7 @@ class Runner:
             pid = self.live_pid()
             if not pid:
                 raise RuntimeError("Nothing is running.")
+            active_backend = (self.current or {}).get("backend") or ""
             self.stopping = "now"
             try:
                 os.killpg(os.getpgid(pid), signal.SIGTERM)
@@ -489,7 +539,7 @@ class Runner:
             except (ProcessLookupError, PermissionError, OSError):
                 pass
             time.sleep(0.5)
-        released = release_held(note="dashboard_stop_now")
+        released = release_held(note="dashboard_stop_now", backend=active_backend)
         self.note = ("Stopped. " + (f"Gave back {', '.join(released)}." if released else "No task was held."))
         return self.note
 
@@ -508,10 +558,10 @@ class Runner:
             }
 
 
-def release_held(note: str) -> list:
+def release_held(note: str, backend: str = "") -> list:
     """Give back every claim task still held, through helper.py og-drop (paced; logged in state/run_log.jsonl)."""
     done = []
-    pnp = route_pnp_model()
+    pnp = route_pnp_model(backend=backend)
     for row in held_units():
         task = row["id"]
         res = subprocess.run([sys.executable, HELPER_PY, "og-drop", task, f"stopped from the dashboard ({note})",

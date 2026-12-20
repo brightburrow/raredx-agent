@@ -95,7 +95,10 @@ select:disabled { opacity: 0.45; }
 .stepper input { background: transparent; text-align: center; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
 .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; }
 .stepper button { border: 0; background: transparent; color: var(--accent); font-size: 20px; width: 40px; height: 38px; cursor: pointer; border-radius: 10px; }
-.stepper button:hover { background: var(--fill-2); }
+.stepper button:hover:not(:disabled) { background: var(--fill-2); }
+.stepper.disabled { opacity: 0.45; }
+.stepper.disabled button { cursor: default; }
+.switches { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
 .seg { display: inline-flex; background: var(--fill); border-radius: 9px; padding: 2px; gap: 2px; max-width: 100%; overflow-x: auto; }
 .seg button { border: 0; background: transparent; font: 500 13px/1 inherit; font-family: inherit; color: var(--text); padding: 7px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 .seg button[aria-pressed=true] { background: var(--seg-thumb); box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(0,0,0,0.04); font-weight: 600; }
@@ -187,7 +190,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     <div class="grid">
       <div class="field">
         <label for="units">Tasks</label>
-        <div class="stepper">
+        <div class="stepper" id="unitsStep">
           <button type="button" id="dec" aria-label="Fewer tasks">−</button>
           <input id="units" type="number" min="1" max="500" value="5">
           <button type="button" id="inc" aria-label="More tasks">+</button>
@@ -207,7 +210,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       <div class="field">
         <label for="model">Model</label>
         <select id="model">
-          <option value="">Recommended</option>
+          <option value="">From config</option>
           <option value="sonnet">Sonnet 5.5</option>
           <option value="opus">Opus 5.5</option>
           <option value="haiku">Haiku 5.5</option>
@@ -216,12 +219,20 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       <div class="field">
         <label for="effort">Effort</label>
         <select id="effort">
-          <option value="">Recommended</option>
+          <option value="">From config</option>
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
           <option value="xhigh">XHigh</option>
         </select>
+      </div>
+      <div class="field">
+        <label for="workers">Workers</label>
+        <div class="stepper" id="workersStep">
+          <button type="button" id="wDec" aria-label="Fewer workers">−</button>
+          <input id="workers" type="number" min="1" max="16" value="1">
+          <button type="button" id="wInc" aria-label="More workers">+</button>
+        </div>
       </div>
       <div class="field wide">
         <label>Task kinds</label>
@@ -230,6 +241,27 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
           <button type="button" data-k="recheck" aria-pressed="true">Recheck</button>
           <button type="button" data-k="paper" aria-pressed="true">Paper</button>
           <button type="button" data-k="counter" aria-pressed="true">Counter</button>
+        </div>
+      </div>
+      <div class="field wide">
+        <label>Run options</label>
+        <div class="switches">
+          <label class="switch-row" title="Prefer fresh low-holder uncontested tasks with randomized tie-breaking (--board-priority)">
+            <span class="switch"><input type="checkbox" id="optBoardPriority" checked><span></span></span>
+            <span>Board priority</span>
+          </label>
+          <label class="switch-row" title="Automatically drop hub-disabled kinds instead of stopping (--skip-switched-off)">
+            <span class="switch"><input type="checkbox" id="optSkipOff" checked><span></span></span>
+            <span>Skip switched-off</span>
+          </label>
+          <label class="switch-row" title="Omit the optional note field on claim and recheck answers (--no-note)">
+            <span class="switch"><input type="checkbox" id="optNoNote"><span></span></span>
+            <span>Omit note</span>
+          </label>
+          <label class="switch-row" title="Keep taking tasks until you click Stop or the board is empty (--until-stop)">
+            <span class="switch"><input type="checkbox" id="optUntilStop"><span></span></span>
+            <span>Run until stop</span>
+          </label>
         </div>
       </div>
     </div>
@@ -351,9 +383,23 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   seg("filter", "filter", function () { state.shown = 100; renderRows(); });
 
   function clampUnits(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(500, v)); }
-  $("dec").onclick = function () { $("units").value = clampUnits($("units").value) - 1 || 1; };
+  $("dec").onclick = function () { $("units").value = clampUnits(clampUnits($("units").value) - 1); };
   $("inc").onclick = function () { $("units").value = clampUnits(clampUnits($("units").value) + 1); };
   $("units").onchange = function () { $("units").value = clampUnits($("units").value); };
+
+  function clampWorkers(v) { v = parseInt(v, 10); if (isNaN(v)) v = 1; return Math.max(1, Math.min(16, v)); }
+  $("wDec").onclick = function () { $("workers").value = clampWorkers(clampWorkers($("workers").value) - 1); };
+  $("wInc").onclick = function () { $("workers").value = clampWorkers(clampWorkers($("workers").value) + 1); };
+  $("workers").onchange = function () { $("workers").value = clampWorkers($("workers").value); };
+
+  function syncUntilStop() {
+    var on = $("optUntilStop").checked;
+    $("units").disabled = on;
+    $("dec").disabled = on;
+    $("inc").disabled = on;
+    $("unitsStep").classList.toggle("disabled", on);
+  }
+  $("optUntilStop").onchange = syncUntilStop;
 
   // Multi-toggle for task kinds (at least one stays active)
   $("kindPick").addEventListener("click", function (e) {
@@ -368,15 +414,37 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       .map(function (c) { return c.dataset.k; });
   }
 
-  // Model choices depend on the backend: Claude models, Gemini (agy) models, or disabled for local servers
+  // Model choices depend on the backend: Claude models, Gemini (agy/handoff) models, or disabled for local servers
   var cfgBackend = "";
+  var cfgAllRoutes = {};
+  var cfgRubricSource = "";
   var BACKEND_NAMES = { claude: "Claude", agy: "Antigravity", "gemini-handoff": "Gemini Web", mtplx: "MTPLX", lmstudio: "LM Studio" };
   var MODEL_OPTIONS = {
-    claude: [["", "Recommended"], ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"]],
-    agy: [["", "Recommended"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"]],
-    "gemini-handoff": [["", "Recommended"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-carbon", "Gemini 4 Carbon"]],
+    claude: [["", "From config"], ["sonnet", "Sonnet 5.5"], ["opus", "Opus 5.5"], ["haiku", "Haiku 5.5"]],
+    agy: [["", "From config"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"]],
+    "gemini-handoff": [["", "From config"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-carbon", "Gemini 4 Carbon"]],
   };
   var lastModelBackend = "";
+  function renderRoutes() {
+    var routes = $("routes"); routes.textContent = "";
+    var b = $("backend").value || cfgBackend || "claude";
+    var rt = cfgAllRoutes[b];
+    if (rt) {
+      var s1 = el("span");
+      s1.appendChild(el("b", null, BACKEND_NAMES[b] || b));
+      var parts = [modelName(rt.model)];
+      if (rt.effort) parts.push(rt.effort);
+      if (rt.pnp_model && rt.pnp_model !== rt.model) parts.push("OG_MODEL " + rt.pnp_model);
+      s1.appendChild(document.createTextNode(" " + parts.join(" · ")));
+      routes.appendChild(s1);
+    }
+    if (cfgRubricSource) {
+      var s2 = el("span");
+      s2.appendChild(el("b", null, "Rubrics"));
+      s2.appendChild(document.createTextNode(" " + cfgRubricSource));
+      routes.appendChild(s2);
+    }
+  }
   function syncModel() {
     var b = $("backend").value || cfgBackend || "claude";
     var opts = MODEL_OPTIONS[b];
@@ -394,6 +462,7 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
     $("model").disabled = !opts;
     if (!opts) $("model").value = "";
     $("backend").options[0].textContent = cfgBackend ? "From config (" + (BACKEND_NAMES[cfgBackend] || cfgBackend) + ")" : "From config";
+    renderRoutes();
   }
   $("backend").onchange = syncModel;
 
@@ -402,8 +471,13 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
   $("start").onclick = function () {
     var body = {
       max_units: clampUnits($("units").value),
+      until_stop: $("optUntilStop").checked,
       backend: $("backend").value, model: $("model").value, effort: $("effort").value,
-      kinds: selectedKinds()
+      workers: clampWorkers($("workers").value),
+      kinds: selectedKinds(),
+      board_priority: $("optBoardPriority").checked,
+      skip_switched_off: $("optSkipOff").checked,
+      no_note: $("optNoNote").checked
     };
     $("start").disabled = true;
     say("Starting…");
@@ -459,17 +533,15 @@ footer { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 
       else if (!c.owner_approved) { banner.hidden = false; banner.textContent = "owner_approved is false in state/config.json, so the runner won't take tasks."; }
       else { banner.hidden = true; }
 
-      if (!defaultsSet && c.exists) { $("units").value = clampUnits(c.max_units_per_run); defaultsSet = true; }
-      if (c.backend !== cfgBackend) { cfgBackend = c.backend || ""; syncModel(); }
-
-      var routes = $("routes"); routes.textContent = "";
-      if (c.routes && !c.routes.error) {
-        ["claim"].forEach(function (k) {
-          var rt = c.routes[k]; if (!rt) return;
-          var s1 = el("span"); s1.appendChild(el("b", null, cap(k))); s1.appendChild(document.createTextNode(" " + modelName(rt.model) + " · " + rt.effort));
-          routes.appendChild(s1);
-        });
+      if (!defaultsSet && c.exists) {
+        $("units").value = clampUnits(c.max_units_per_run);
+        $("optNoNote").checked = !!c.omit_note;
+        defaultsSet = true;
       }
+      cfgAllRoutes = c.all_routes || {};
+      cfgRubricSource = c.rubric_source || "";
+      if (c.backend !== cfgBackend) { cfgBackend = c.backend || ""; syncModel(); }
+      else { renderRoutes(); }
       var held = s.held || [];
       $("held").textContent = held.length ? "Holding: " + held.map(function (h) {
         var m = h.seconds_remaining != null ? Math.max(0, Math.round(h.seconds_remaining / 60)) + " min left" : "";

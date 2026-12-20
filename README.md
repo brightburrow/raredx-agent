@@ -140,7 +140,7 @@ python3 scripts/dashboard.py --open        # http://127.0.0.1:8765
 
 A small local page to start and stop the claim runner, follow its log, and see every task in `state/run_log.jsonl` with its tokens and cost. Standard library only.
 
-- **Start** picks the number of tasks (up to 500), the task kinds (`claim`, `recheck`, `paper`, `counter`), the backend (Claude, Gemini through agy, LM Studio, MTPLX; default from `og_backend` in the config), model (for Claude or Gemini), and effort (`low`, `medium`, `high`, `xhigh`). It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner in this workspace is going, including one started from a terminal.
+- **Start** picks the number of tasks (up to 500, or **Run until stop**), the task kinds (`claim`, `recheck`, `paper`, `counter`), the backend (Claude, Gemini through agy or `gemini-handoff`, LM Studio, MTPLX; default from `og_backend` in the config), model (for Claude or Gemini), effort (`low`, `medium`, `high`, `xhigh`), concurrent **Workers** (default `1`), and opt-in toggles (**Board priority**, **Skip switched-off**, **Omit note**). It launches `run_og_claims.py`, so all of the runner's rules still apply, and it refuses to start while another runner in this workspace is going, including one started from a terminal.
 - **Stop after this task** writes `state/stop_requested`. **Stop now** ends the runner, then gives back any held task through the paced `helper.py og-drop`.
 - **Cost** is Claude Code's own figure at API list prices; local tasks show $0. On a subscription it shows how fast a run uses the plan's limits.
 - It listens on 127.0.0.1 only and refuses other Host and Origin headers.
