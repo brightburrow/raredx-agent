@@ -37,7 +37,7 @@ def resolve_model(name: str) -> str:
 
 
 def is_claude_model(name: str) -> bool:
-    return resolve_model(name).startswith("claude-")
+    return resolve_model(name).lower().startswith("claude-")
 
 
 def solver_permissions(uid: str = "", offline_paths: list = None) -> tuple:
@@ -168,13 +168,22 @@ def merge_claude_usage(first: dict, second: dict) -> dict:
         return dict(second)
     if not second:
         return dict(first)
-    keys = ("input_tokens", "cache_read_tokens", "output_tokens", "cost_usd")
-    if all(float(second.get(k) or 0) >= float(first.get(k) or 0) for k in keys):
-        return dict(second)
+    shared = [k for k in ("input_tokens", "cache_read_tokens", "output_tokens") if k in first and k in second]
+    if first.get("cost_usd") and second.get("cost_usd"):
+        shared.append("cost_usd")
+    if shared and all(float(second.get(k) or 0) >= float(first.get(k) or 0) for k in shared):
+        out = dict(first)
+        out.update(second)
+        if first.get("cost_usd") and not second.get("cost_usd"):
+            out["cost_usd"] = first["cost_usd"]
+        if first.get("models") or second.get("models"):
+            out["models"] = sorted(set(first.get("models") or []) | set(second.get("models") or []))
+        return out
     out = {}
     for k in set(first) | set(second):
         a, b = first.get(k), second.get(k)
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        if (isinstance(a, (int, float)) and isinstance(b, (int, float))
+                and not isinstance(a, bool) and not isinstance(b, bool)):
             out[k] = round(a + b, 6) if isinstance(a, float) or isinstance(b, float) else a + b
         elif k == "models":
             out[k] = sorted(set(a or []) | set(b or []))
@@ -204,7 +213,7 @@ def invoke_claude(
     cmd = build_claude_cmd(claude_bin, prompt, model, effort, system_append, allowed, disallowed, resume, tools,
                            system_replace, bare_context)
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout_s)
+        proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "TIMEOUT", "timeout", {}, resume
     except OSError as e:  # claude missing or not runnable: an error the runner can act on, not a crash mid-lease
@@ -213,9 +222,14 @@ def invoke_claude(
         env_out = json.loads(proc.stdout)
     except ValueError:
         return "ERROR", (proc.stderr or proc.stdout).strip()[:300], {}, resume
+    if not isinstance(env_out, dict):
+        return "ERROR", (proc.stderr or proc.stdout).strip()[:300], {}, resume
     usage = normalize_claude_usage(env_out)
-    ok = env_out.get("subtype") == "success" and not env_out.get("is_error")
-    return ("SUCCESS" if ok else "ERROR"), str(env_out.get("result") or "").strip(), usage, env_out.get("session_id") or resume
+    ok = proc.returncode == 0 and env_out.get("subtype") == "success" and not env_out.get("is_error")
+    reply = str(env_out.get("result") or "").strip()
+    if not ok and not reply:
+        reply = str(env_out.get("error") or proc.stderr or f"claude exited with code {proc.returncode}").strip()[:300]
+    return ("SUCCESS" if ok else "ERROR"), reply, usage, env_out.get("session_id") or resume
 
 
 def parse_timeout_s(value: str) -> float:

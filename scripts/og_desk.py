@@ -137,7 +137,8 @@ def raise_for(obj: dict, rc: int):
     code = str(obj.get("refused") or "og-failed")
     fact = str(obj.get("fact") or "")
     fix = str(obj.get("fix") or "")
-    exit_code = obj.get("exit") if isinstance(obj.get("exit"), int) else rc
+    raw_exit = obj.get("exit")
+    exit_code = raw_exit if type(raw_exit) is int else rc
     if exit_code == 1:
         raise CheckFailed(code, fact, fix, 1, obj)
     if exit_code == 3 or code in ("no-live-lease", "task-settled"):
@@ -207,7 +208,14 @@ def doctrine(hub: str = HUB, timeout: float = 30.0) -> str:
     try:
         exe = og_bin()
         cmd = [exe, "doctrine"] + (["--hub", hub] if hub else [])
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        pace, done = _pace()
+        if pace:
+            pace()
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        finally:
+            if done:
+                done()
         return (r.stdout or "").strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError, StopRun):
         return ""
@@ -283,7 +291,7 @@ def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: b
     When randomize=True, ties within the same priority/holder bucket are broken randomly so independent
     users of this harness spread across the open board instead of taking the same task ids in lockstep.
     """
-    kinds = tuple(kind) if isinstance(kind, (list, tuple)) else ((kind,) if kind else ())
+    kinds = tuple(kind) if isinstance(kind, (list, tuple, set, frozenset)) else ((kind,) if kind else ())
     rows = board_answer.get("tasks") if isinstance(board_answer.get("tasks"), list) else []
     picker = rng if rng is not None else random
     ok = []
@@ -293,19 +301,32 @@ def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: b
         live = r.get("live") if isinstance(r.get("live"), dict) else {}
         if live.get("full") is True or not TASK_ID_RE.match(str(r.get("id") or "")):
             continue
-        held = live.get("holders") if isinstance(live.get("holders"), int) else r.get("holders") or 0
-        dead_ends = r.get("dead_ends") or 0
+        raw_held = live.get("holders")
+        if type(raw_held) is int:
+            held = raw_held
+        else:
+            raw_h2 = r.get("holders")
+            held = raw_h2 if type(raw_h2) is int else 0
+        raw_de = r.get("dead_ends")
+        dead_ends = raw_de if type(raw_de) is int else 0
         tie = picker.random() if randomize else r["id"]
         if not priority:
             ok.append((held, dead_ends, tie, r["id"]))
         else:
-            leased = live.get("leased") if isinstance(live.get("leased"), int) else (r.get("leased") or 0)
-            race = r.get("race") if isinstance(r.get("race"), int) and r.get("race") > 0 else 0
+            raw_leased = live.get("leased")
+            if type(raw_leased) is int:
+                leased = raw_leased
+            else:
+                raw_l2 = r.get("leased")
+                leased = raw_l2 if type(raw_l2) is int else 0
+            raw_race = r.get("race")
+            race = raw_race if type(raw_race) is int and raw_race > 0 else 0
             seats_left = max(0, race - held) if race else 99
-            contested = 1 if (leased > 0 and (race == 0 or leased >= seats_left)) else 0
+            contested = 1 if (seats_left <= 0 or (leased > 0 and (race == 0 or leased >= seats_left))) else 0
             crowded_race = 1 if race > 6 else 0
             kind_rank = KIND_PRIORITY.get(str(r.get("kind") or "").lower(), 9)
-            price = float(r.get("price") or 0)
+            raw_price = r.get("price")
+            price = float(raw_price) if isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool) else 0.0
             ok.append((
                 contested,
                 1 if leased > 0 else 0,
@@ -345,7 +366,7 @@ DROP_REASONS_NEED_LINE = {"needs-tool", "ask-unclear", "looks-false", "tried"}
 
 
 def drop_reason(why: str, reason: str = "") -> tuple:
-    """Map a human-readable drop explanation onto og 2.3.29's structured (reason, line) pair.
+    """Map a human-readable drop explanation onto og 2.3.32's structured (reason, line) pair.
 
     `tried` is the only reason the hub records as a dead end shown to the next holder, so automated drops
     never use `tried` unless the caller explicitly requests it.
@@ -361,7 +382,22 @@ def drop_reason(why: str, reason: str = "") -> tuple:
             line = text.split(":", 1)[1].strip() if ":" in text else ""
         else:
             low = text.lower()
-            if any(k in low for k in ("lease too short", "lease nearly over", "out_of_time", "out of time")):
+            # Match explicit runner-authored prefixes first so uncontrolled model/hub text after
+            # a prefix cannot misclassify the drop reason.
+            if low.startswith("transient:"):
+                code = "taken-in-error"
+            elif low.startswith("reader released:"):
+                code = "ask-unclear"
+            elif low.startswith("reader found nothing to record"):
+                code = "looks-false"
+            elif (low.startswith(("reader error:", "reader timeout:", "reader paused", "no valid answer",
+                                  "stopped from the dashboard", "already read by this workspace"))
+                  or (low.startswith("kind ") and "switched off" in low)
+                  or re.match(r"^reader [a-z0-9_-]+:", low)):
+                code = "taken-in-error"
+            elif low.startswith("cannot read the task:"):
+                code = "files-missing"
+            elif any(k in low for k in ("lease too short", "lease nearly over", "out_of_time", "out of time")):
                 code = "no-time"
             elif any(k in low for k in ("no-source", "cannot read", "missing")):
                 code = "files-missing"
@@ -392,7 +428,7 @@ def drop(task: str, why: str, model: str = "", reason: str = "") -> dict:
 def lease_until_ms(take: dict) -> int:
     lease = take.get("lease") if isinstance(take.get("lease"), dict) else {}
     until = lease.get("until")
-    return int(until) if isinstance(until, int) else 0
+    return until if type(until) is int else 0
 
 
 def lease_seconds_left(take: dict, now: float = None) -> float:

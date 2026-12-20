@@ -165,6 +165,86 @@ class TestRunOg(OgCase):
             if code in og_desk.DROP_REASONS_NEED_LINE:
                 self.assertTrue(line, why)
 
+    def test_drop_reason_prefixes_beat_uncontrolled_substrings(self):
+        cases = [
+            ("transient: og show failed (door-unreachable)", "taken-in-error"),
+            ("transient: og show failed (missing claim payload)", "taken-in-error"),
+            ("reader released: passage missing subject", "ask-unclear"),
+            ("reader released: mentions lease too short", "ask-unclear"),
+            ("reader released: lease too short", "ask-unclear"),
+            ("no valid answer after one repair: answer: missing required field 'relation'", "taken-in-error"),
+            ("reader error: missing API key for backend", "taken-in-error"),
+            ("reader error: cannot read response", "taken-in-error"),
+            ("reader timeout: lease too short", "taken-in-error"),
+            ("reader paused (human_gate): missing cookie", "taken-in-error"),
+            ("kind claim switched off by hub", "taken-in-error"),
+            ("stopped from the dashboard (missing note)", "taken-in-error"),
+            ("reader found nothing to record: missing pair", "looks-false"),
+            ("cannot read the task: no-source", "files-missing"),
+            ("lease too short to read", "no-time"),
+        ]
+        for why, want in cases:
+            code, line = og_desk.drop_reason(why)
+            self.assertEqual(code, want, why)
+            self.assertNotEqual(code, "tried")
+            if code in og_desk.DROP_REASONS_NEED_LINE:
+                self.assertTrue(line, why)
+
+    def test_rejects_bool_where_int_expected(self):
+        with self.assertRaises(og_desk.Refused) as cm:
+            og_desk.raise_for({"refused": "weird", "exit": True}, 2)
+        self.assertNotIsInstance(cm.exception, og_desk.CheckFailed)
+        self.assertEqual(cm.exception.exit_code, 2)
+        self.assertEqual(og_desk.lease_until_ms({"lease": {"until": True}}), 0)
+        self.assertEqual(og_desk.lease_until_ms({"lease": {"until": 12345}}), 12345)
+        board = {"tasks": [
+            {"id": "a" * 64, "kind": "claim", "you": "takeable", "race": True, "holders": True,
+             "leased": True, "dead_ends": True, "price": True,
+             "live": {"holders": True, "leased": True, "full": False}},
+            {"id": "b" * 64, "kind": "claim", "you": "takeable", "race": 3, "holders": 0,
+             "leased": 0, "dead_ends": 0, "price": 3,
+             "live": {"holders": 0, "leased": 0, "full": False}},
+        ]}
+        # Task b has real price 3 while task a's bool fields are treated as 0 (not 1).
+        self.assertEqual(og_desk.takeable(board, "claim", priority=True), ["b" * 64, "a" * 64])
+
+    def test_takeable_accepts_set_and_frozenset_and_zero_seats_contested(self):
+        board = {"tasks": [
+            {"id": "1" * 64, "kind": "claim", "you": "takeable", "price": 3, "race": 2, "holders": 2,
+             "live": {"holders": 2, "leased": 0}},
+            {"id": "2" * 64, "kind": "claim", "you": "takeable", "price": 3, "race": 3, "holders": 2,
+             "live": {"holders": 2, "leased": 0}},
+            {"id": "3" * 64, "kind": "paper", "you": "takeable", "price": 72, "race": 3, "holders": 0,
+             "live": {"holders": 0, "leased": 0}},
+        ]}
+        self.assertEqual(set(og_desk.takeable(board, {"claim"})), {"1" * 64, "2" * 64})
+        self.assertEqual(og_desk.takeable(board, frozenset({"paper"})), ["3" * 64])
+        self.assertEqual(len(og_desk.takeable(board, set())), 3)
+        # Under priority=True, race=2/held=2 (seats_left=0) is contested even when leased=0 and live.full is absent.
+        self.assertEqual(og_desk.takeable(board, {"claim"}, priority=True), ["2" * 64, "1" * 64])
+
+    def test_doctrine_uses_pace_when_not_under_fake_og(self):
+        from unittest import mock
+        events = []
+
+        def fake_pace():
+            events.append("pace")
+
+        def fake_done():
+            events.append("done")
+
+        def fake_run(cmd, **kw):
+            events.append(("run", cmd[1]))
+            return mock.Mock(returncode=0, stdout="rd doctrine text\n")
+
+        env = {"FAKE_OG_DIR": "", "FAKE_OG_KIT": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(og_desk, "_pace", return_value=(fake_pace, fake_done)), \
+             mock.patch.object(og_desk.subprocess, "run", side_effect=fake_run):
+            out = og_desk.doctrine()
+        self.assertEqual(out, "rd doctrine text")
+        self.assertEqual(events, ["pace", ("run", "doctrine"), "done"])
+
 
 class TestTakeReading(unittest.TestCase):
     def test_source_bytes_and_view(self):

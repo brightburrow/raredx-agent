@@ -6,8 +6,8 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
 
 - `AGENTS.md` — always-on workspace rules, loaded by Antigravity and by Claude Code through `CLAUDE.md`.
 - `CLAUDE.md`, `.claude/settings.json`, `.claude/skills/raredx-worker` — Claude Code entry points: imports `AGENTS.md`, permission rules, and the shared skill.
-- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`). User-local rubrics live in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`; seed starters with `python3 scripts/helper.py init-rubric`). `references/compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
-- `scripts/run_og_claims.py` — the multi-kind runner (`claim`, `recheck`, `paper`, `counter`; gives `hunt` back). Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`, default `gemini-4-hydrogen` medium), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
+- `.agents/skills/raredx-worker/` — the by-hand procedure (`SKILL.md`). User-local rubrics live in gitignored `state/rubrics/` (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`; seed starters from local schema copies `scripts/og_*.py` + live `og doctrine --hub rd` with `python3 scripts/helper.py init-rubric`). `references/compact-rubric.md` and `unit-schemas.md` belong to the retired desk.
+- `scripts/run_og_claims.py` — the multi-kind runner (`claim`, `recheck`, `paper`, `counter`; gives `hunt` back). Readers: Claude (`claude -p`, `scripts/claude_cli.py`), Gemini (`agy -p`, `scripts/agy_cli.py`, default `gemini-4-hydrogen` medium; or optional Gemini Web handoff `gemini-handoff`, `scripts/gemini_handoff_cli.py`), or a local server (LM Studio, MTPLX; `scripts/local_llm.py`). Each reader runs outside the repo with no tools.
 - `scripts/helper.py` — paced, logged og commands (`og-get`, `og-held`, `og-next`, `og-take`, `og-show`, `og-build`, `og-check`, `og-submit`, `og-drop`, `og-status`), `init-rubric`, `check-og`, `stats`.
 - `scripts/og_desk.py` — runs `og --json`, maps its exit codes, ends the run on og's stop answers.
 - `scripts/og_kinds.py`, `scripts/og_claim.py`, `scripts/og_paper.py`, `scripts/og_counter.py` — supported kinds, answer schemas, prompt views, and answer builders (quotes to UTF-8 byte offsets, rd rules, dose guard).
@@ -24,7 +24,7 @@ A self-contained, model-switch-safe workspace for contributing `claim`, `recheck
 1. Install og, sign in and attach rd (README "Setup"), then `python3 scripts/helper.py check-og`.
 2. Give consent and a task limit once, in `state/config.json` (`owner_approved`, `max_units_per_run`).
 3. Pick one:
-   - **Headless, fewest tokens:** `python3 scripts/run_og_claims.py --max-units 5` (Claude), `--backend agy` (Gemini), `--backend lmstudio` or `--backend mtplx` (local). Add `--detach` for a long run, so closing the terminal or remote connection does not stop it; `--stop` ends it after the task in hand.
+   - **Headless, fewest tokens:** `python3 scripts/run_og_claims.py --max-units 5` (Claude), `--backend agy` or `--backend gemini-handoff` (Gemini), `--backend lmstudio` or `--backend mtplx` (local). Add `--detach` for a long run, so closing the terminal or remote connection does not stop it; `--stop` ends it after the task in hand.
    - **Dashboard:** `python3 scripts/dashboard.py --open`.
    - **Antigravity app:** select the model, then *"Run `scripts/run_raredx_workflow.py` with `max_units=6`, `batch_size=3`, and `pnp_model="gemini-4-hydrogen-medium"`."*
    - **Interactively, one task at a time:** *"Work 3 claim tasks with the raredx-worker skill."*

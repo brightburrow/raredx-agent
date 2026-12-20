@@ -98,11 +98,16 @@ class TestLaunch(unittest.TestCase):
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
             # Identical epoch mtimes, matching how LM Studio unpacks backend archives
             os.utime(p, (0, 0))
-        argv = local_llm.launch_argv({"launch": ["{lmstudio_llama_server}", "-m", "~/m.gguf", "--port", "1235"]}, home)
+        argv = local_llm.launch_argv(
+            {"launch": ["{lmstudio_llama_server}", "-m", "~/m.gguf", "--model=~/models/x.gguf", "--port", "1235"]}, home
+        )
         self.assertEqual(argv[0], new)
         self.assertEqual(argv[2], os.path.expanduser("~/m.gguf"))
+        self.assertEqual(argv[3], "--model=" + os.path.expanduser("~/models/x.gguf"))
         with self.assertRaises(local_llm.LocalServerError):
             local_llm.launch_argv({"launch": ["{lmstudio_llama_server}"]}, os.path.join(home, "nobody"))
+        with self.assertRaises(local_llm.LocalServerError):
+            local_llm.launch_argv({"launch": "llama-server -m foo"}, home)
 
     def test_runner_stops_before_any_task_when_the_launch_fails(self):
         cfg = {"owner_approved": True, "local_servers": {"lmstudio": {

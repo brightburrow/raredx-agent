@@ -27,6 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agy_cli  # noqa: E402
 import claude_cli  # noqa: E402
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -92,8 +93,11 @@ def parse_transcript(path: str) -> dict:
             ln = ln.strip()
             if not ln:
                 continue
-            row = json.loads(ln)
-            if row.get("type") != "PLANNER_RESPONSE":
+            try:
+                row = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
                 continue
             it = int(row.get("input_tokens") or 0)
             ct = int(row.get("cache_read_tokens") or 0)
@@ -148,7 +152,12 @@ def cmd_tokens(args: argparse.Namespace) -> int:
                 ln = ln.strip()
                 if not ln:
                     continue
-                row = json.loads(ln)
+                try:
+                    row = json.loads(ln)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
                 u = row.get("usage")
                 if not isinstance(u, dict) or not u:
                     continue
@@ -162,14 +171,23 @@ def cmd_tokens(args: argparse.Namespace) -> int:
                     out_tok = int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)
                 else:
                     out_tok = int(u.get("output_tokens") or u.get("thinking_tokens") or 0)
+                raw_turns = u.get("num_turns")
+                turns = (int(raw_turns) if isinstance(raw_turns, (int, float))
+                         and not isinstance(raw_turns, bool) and int(raw_turns) > 0 else 1)
                 mod = str(row.get("model") or "unknown")
-                cost, known = compute_cost_usd(uncached, cache_in, out_tok, mod)
-                if not known:
-                    unknown_models.add(mod)
+                recorded_cost = u.get("cost_usd")
+                if (isinstance(recorded_cost, (int, float)) and not isinstance(recorded_cost, bool)
+                        and float(recorded_cost) >= 0):
+                    cost = float(recorded_cost)
+                    known = True
+                else:
+                    cost, known = compute_cost_usd(uncached, cache_in, out_tok, mod)
+                    if not known:
+                        unknown_models.add(mod)
                 records.append({
                     "source": row.get("unit", "unit"),
                     "model": mod,
-                    "turns": 1,
+                    "turns": turns,
                     "uncached_input_tokens": uncached,
                     "cache_read_tokens": cache_in,
                     "total_prompt_tokens": uncached + cache_in,
@@ -195,9 +213,9 @@ def cmd_tokens(args: argparse.Namespace) -> int:
                 if cid not in seen:
                     seen.add(cid)
                     conv_targets.append(cid)
-            m_sub = re.search(r'"submitted":\s*(\d+)', txt)
-            if m_sub:
-                inferred_units += int(m_sub.group(1))
+            subs = re.findall(r'"submitted":\s*(\d+)', txt)
+            if subs:
+                inferred_units += int(subs[-1])
 
     for t in conv_targets:
         tp = resolve_transcript_path(t, brain_root)
@@ -422,22 +440,29 @@ Fix any BUILD ERROR until it writes `{ans_path}`, then reply DONE.
                     cli_bin, prompt, model, args.effort, rubric_text, allowed, disallowed,
                     WORKSPACE, claude_cli.parse_timeout_s(args.timeout))
             else:
-                proc = subprocess.run(
-                    [
-                        cli_bin, "-p", prompt,
-                        "--model", model,
-                        "--effort", args.effort,
-                        "--output-format", "json",
-                        "--print-timeout", args.timeout,
-                    ],
-                    cwd=WORKSPACE,
-                    capture_output=True,
-                    text=True,
-                )
+                base_m, eff_m = agy_cli.split_model_effort(model, args.effort)
+                cmd = [
+                    cli_bin, "-p", prompt,
+                    "--model", base_m or model,
+                    "--output-format", "json",
+                    "--print-timeout", args.timeout,
+                    "--disable-slash-commands",
+                ]
+                if eff_m:
+                    cmd += ["--effort", eff_m]
                 try:
+                    proc = subprocess.run(
+                        cmd,
+                        cwd=WORKSPACE,
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=claude_cli.parse_timeout_s(args.timeout) + 30,
+                    )
                     env_out = json.loads(proc.stdout)
-                    usage = env_out.get("usage") or {}
-                except Exception:
+                    if isinstance(env_out, dict):
+                        usage = agy_cli.normalize_agy_usage(env_out.get("usage"))
+                except (subprocess.SubprocessError, OSError, ValueError):
                     pass
 
             if not os.path.isfile(ans_path):
@@ -448,10 +473,16 @@ Fix any BUILD ERROR until it writes `{ans_path}`, then reply DONE.
             with open(ans_path, "r", encoding="utf-8") as af:
                 cand_ans = json.load(af)
 
+            if backend == "claude":
+                saved_model = model
+            else:
+                base_m, eff_m = agy_cli.split_model_effort(model, args.effort)
+                saved_model = f"{base_m}-{eff_m}" if eff_m else base_m
+
             cand_rec = {
                 "archived_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
                 "tag": args.out_tag,
-                "model": model if backend == "claude" else f"{model}-{args.effort}",
+                "model": saved_model,
                 "unit_id": uid,
                 "kind": kind,
                 "level": unit_obj.get("level", ""),
@@ -481,8 +512,8 @@ def load_eval_dir(path: str) -> dict:
 
 
 def score_extract(a: dict, b: dict) -> dict:
-    ca = {(c["subject"], c["object"]): c for c in a.get("claims", [])}
-    cb = {(c["subject"], c["object"]): c for c in b.get("claims", [])}
+    ca = {(c.get("subject"), c.get("object")): c for c in (a.get("claims") or []) if isinstance(c, dict)}
+    cb = {(c.get("subject"), c.get("object")): c for c in (b.get("claims") or []) if isinstance(c, dict)}
     if not ca and not cb:
         return {"pair_f1": 1.0, "field_acc": 1.0, "exact_empty": True}
     inter = set(ca) & set(cb)
@@ -498,7 +529,10 @@ def score_extract(a: dict, b: dict) -> dict:
                 field_hits += 1
         if "direction" in ca[k] or "direction" in cb[k]:
             field_tot += 1
-            if (ca[k].get("direction") or {}).get("value") == (cb[k].get("direction") or {}).get("value"):
+            da, db = ca[k].get("direction"), cb[k].get("direction")
+            va = da.get("value") if isinstance(da, dict) else da
+            vb = db.get("value") if isinstance(db, dict) else db
+            if va == vb:
                 field_hits += 1
     return {
         "pair_f1": round(f1, 4),
@@ -510,9 +544,9 @@ def score_extract(a: dict, b: dict) -> dict:
 
 
 def score_review(a: dict, b: dict) -> dict:
-    va = {v["slot"]: v["choice"] for v in a.get("verdicts", [])}
-    vb = {v["slot"]: v["choice"] for v in b.get("verdicts", [])}
-    slots = sorted(set(va) | set(vb))
+    va = {v.get("slot"): v.get("choice") for v in (a.get("verdicts") or []) if isinstance(v, dict) and v.get("slot") is not None}
+    vb = {v.get("slot"): v.get("choice") for v in (b.get("verdicts") or []) if isinstance(v, dict) and v.get("slot") is not None}
+    slots = sorted(set(va) | set(vb), key=str)
     if not slots:
         return {"slot_acc": 1.0}
     hits = sum(1 for s in slots if va.get(s) == vb.get(s))
