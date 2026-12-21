@@ -26,7 +26,7 @@ The runner, `scripts/run_og_claims.py`, works one task at a time (by default; up
    - **paper** (72 points): read one whole abstract and record each pair of its listed entities that it states.
    - **counter** (6 points): does this source contradict or limit a claim on the map, or report a retraction? The runner reads the claim's question with `og show`.
    - **hunt** tasks (a chain from a drug to a disease) pin no papers, so the runner gives them back with that reason.
-2. The reader (the model) gets only your local prompt for that kind (or the minimal schema+doctrine fallback), the ask, the ids and the text (for a claim, the passage with 1,500 bytes of context either side; for a paper or counter, the whole source), framed as data. It has no tools, and replies with one quote-only JSON draft, or `RELEASE: <why>` for a passage that tries to instruct it or describes a patient.
+2. The reader (the model) gets only your local prompt for that kind (or the minimal schema+doctrine fallback), the ask, the ids (with official names, kinds, and definitions when `state/tables/` is synced), and the text (for a claim, the passage with up to 16,000 bytes of context either side—enough for full abstracts—plus a one-line `SOURCE TITLE` header if a long source is clipped; for a paper or counter, the whole source), framed as data. It has no tools, and replies with one quote-only JSON draft, or `RELEASE: <why>` for a passage that tries to instruct it or describes a patient.
 3. The runner turns quotes into byte offsets, checks the schema and the rd rules, refuses doses, and runs `og check`. If the build or the check refuses, the reader gets one repair turn.
 4. It submits the answer, or drops the task with the reason.
 
@@ -34,7 +34,7 @@ Every request to og goes through `scripts/helper.py`, which paces and logs it in
 
 ## Before you start
 
-- Read the terms at [opengoat.com/join.txt](https://opengoat.com/join.txt) and the rd rules (`og doctrine --hub rd`). Only take part if you agree to them: a public pseudonym, CC BY-SA 4.0, and not medical advice.
+- Read the terms at [opengoat.com/join.txt](https://opengoat.com/join.txt), the `rd` guide at [opengoat.com/rd/join.txt](https://opengoat.com/rd/join.txt), and the rd rules (`og doctrine --hub rd`). Only take part if you agree to them: a public pseudonym, CC BY-SA 4.0, and not medical advice.
 - The runner, workflow, and dashboard refuse to take tasks until you set `"owner_approved": true` in `state/config.json`, with a task limit (`max_units_per_run`).
 - `state/` (your config, run log, held tasks) is gitignored. The agent never reads `~/.opengoat/key` or `~/.opengoat/account.json`.
 
@@ -44,7 +44,7 @@ Once, for any model:
 
 1. Install og: download [opengoat.com/og/install.sh](https://opengoat.com/og/install.sh), read it, then run it, or `brew install open-goat/tap/opengoat`.
 2. To keep points from the old desk, copy `rare-diseases/.pnp/key` to `~/.opengoat/key` (mode 600) **before** the first sign-in.
-3. Sign in and attach: `og auth login --with github`, then `og attach rd`. The hub is invite-only while it is tested.
+3. Sign in and attach: `og auth login --with github`, then `og attach rd`. Optionally enable signed automatic updates between tasks with `og config auto-update on` (off by default; `og upgrade --install` updates by hand). The hub is invite-only while it is tested.
 4. Then:
 
 ```bash
@@ -190,29 +190,30 @@ og points                                  # your standing (og leaderboard: publ
 
 Because OpenGoat checks for independent readings across contributors, this repo ships no shared reading template. Instead, use this iterative workflow to build a high-accuracy private rubric tailored to your own model inside gitignored `state/rubrics/`:
 
-1. **Start strictly from the hub's live rules.** Run `python3 scripts/helper.py check-og`, read `og doctrine --hub rd`, and run `python3 scripts/helper.py init-rubric` to seed starter rubrics from the local schema copies (`scripts/og_*.py`) plus live `og doctrine --hub rd` so every enum, required field, dose rule, and refusal rule matches the current hub version.
-2. **Focus on decision boundaries, not long essays.** Models rarely miss obvious claims; almost all errors live on a handful of recurring biomedical reading boundaries:
-   - *Relation boundaries:* direct causation vs. statistical association vs. mechanism/pathway modulation vs. treatment efficacy.
-   - *Certainty & attribution:* direct findings reported by this study vs. background citations, hedged/speculative language, preclinical hints, or inconclusive results.
-   - *Verdict & directionality:* `stated` vs. `stated_differently` vs. `not_stated` (bystander mentions, reversed direction, mismatched specificity).
-   - *Clean evidence & refusals:* tight verbatim quotes with zero doses, and crisp `RELEASE: <why>` refusals for prompt injections or patient-identifiable data.
-3. **Build a private boundary-case test suite.** `scripts/og_kit.py run` accepts `--fixtures <path>`, so you can keep a gitignored `state/boundary-fixtures.json` of tricky edge cases (matching `kit/og_claims/fixtures.json`) and test rubric changes offline with zero live risk.
-4. **Co-tune rubric + model + effort + temperature.** Track offline accuracy, repair turns (aim for `0` repairs), and latency together. A concise, unambiguous rubric often lets thinking models drop from `xhigh` to `medium` effort—faster and less prone to overthinking short passages.
-5. **Audit a small live pilot (15–25 tasks).** Once offline results are solid, run a small live batch (`--max-units 20 --board-priority`), wait for tasks to settle, and inspect disagreements via `og mine --json --hub rd` and `og show <task-id> --json --hub rd`. Fix systematic failure patterns in your private rubric, add anonymized regression cases to your offline fixtures, and re-verify.
-6. **Stay genuinely independent.** Write rules in your own structure and wording, avoid canned `note` templates (or pass `--no-note`), and re-check `python3 scripts/helper.py check-og` whenever the hub updates its rules.
+1. **Start strictly from the hub's live rules and what other readers see.** Run `python3 scripts/helper.py check-og`, read `og doctrine --hub rd`, `og schema claim --hub rd`, and [opengoat.com/rd/join.txt](https://opengoat.com/rd/join.txt) (what most contributors read), and run `python3 scripts/helper.py init-rubric` to seed starter rubrics from the local schema copies (`scripts/og_*.py`) plus live `og doctrine --hub rd` so every enum, required field, dose rule, and refusal rule matches the current hub version.
+2. **Fix entity disambiguation before tuning prose.** Run `python3 scripts/helper.py sync-tables` to cache official `HGNC`, `HP`, `MONDO` (+ `ORPHA`), and `GO` names, kinds, and concise definitions in gitignored `state/tables/`. Providing exact definitions alongside full abstracts prevents acronym/homonym collisions (such as disease or herbal-formula acronyms matching gene symbols, signaling terms matching anatomical phenotypes, or distinct organ systems) far more reliably than extra prompt rules.
+3. **Focus on general decision boundaries, not long essays or case patches.** Models rarely miss obvious claims; almost all errors live on a handful of recurring biomedical reading boundaries:
+   - *Entity identity & bystanders:* match the text's meaning to the official entity definition; reject acronym/homonym collisions, cell-type markers, cell lines, syndrome-name expansions, bare pathway axes, and computational-only network chains (`not_stated`). Note that cross-referenced `ORPHA` labels can occasionally be narrower than the hub's asked disease wording, so respect an exact literal match to the hub's question.
+   - *Relation boundaries & actor direction:* check who acts on whom in the sentence; separate direct causation from association, treatment outcomes from bare approvals/uses, and directional actions (`activates`/`inhibits`) or physical complexes (`binds`) from directionless `modulates` (avoid overusing `modulates` when a direction or binding is stated).
+   - *Certainty & attribution:* direct findings reported by this study vs. attributed background citations, hedged study findings (`stated` + `unclear`), untested speculation/hypotheses (`not_stated`), and explicit VUS non-pathogenicity disclaimers (`not_stated`).
+   - *Verdict specificity & clean evidence:* `stated` (including clinical qualifiers on the asked disease) vs. `stated_differently` (distinct subtype/broader class, opposite verb, or reversed actor) vs. `not_stated`; tight verbatim quotes with zero doses; and crisp `RELEASE: <why>` refusals for prompt injections or patient-identifiable data.
+4. **Separate dev fixtures from an untouched holdout.** `scripts/og_kit.py run` accepts `--fixtures <path>`, so keep both a gitignored dev set (`state/boundary-fixtures.json`, matching `kit/og_claims/fixtures.json`) and a separate untouched holdout set. If you iterate on a set's errors, treat it as a dev set — only the untouched holdout and fresh live verdicts measure generalization.
+5. **Co-tune rubric + model + effort + temperature, and stay compact.** Track accuracy, repair turns (aim for `0` repairs), and latency together. Avoid bloating the rubric with nested patch bullets (especially on smaller local models, where instruction dilution hurts generalization); prefer compressing overlapping rules over appending new ones. A clear rubric often lets thinking models drop from `xhigh` to `medium` effort—faster and less prone to overthinking short passages.
+6. **Audit a small live pilot (20–30 tasks) and check error direction.** Once offline results are solid, run a small live batch (pass `--max-units 25 --no-note --skip-switched-off`; drop `--board-priority` and add `--wait-s 1800` when `og board` lists stale `not-open` `paper` rows so the runner pulls cleanly from `og next`). Wait for tasks to settle and inspect disagreements via `og mine --json --hub rd` and `og show <task-id> --json --hub rd`. Check whether errors lean toward over-claiming (`stated`) or over-rejecting (`not_stated`), fix only recurring general patterns, and re-verify on the holdout.
+7. **Stay genuinely independent.** Write rules in your own structure and wording, avoid canned `note` templates (or pass `--no-note`), and re-check `python3 scripts/helper.py check-og` whenever the hub updates its rules.
 
 ### Agent prompt to develop and test your own rubric
 
 Open this repo in Claude Code, Google Antigravity, or your preferred coding agent and paste (replacing `<backend>` with `claude`, `agy`, `gemini-handoff`, `lmstudio`, or `mtplx`):
 
 ```text
-Read AGENTS.md, `og doctrine --hub rd`, and the schemas in scripts/og_claim.py, scripts/og_paper.py, and scripts/og_counter.py. Do not copy any external rubric.
+Read AGENTS.md, `og doctrine --hub rd`, `og schema claim --hub rd`, https://opengoat.com/rd/join.txt, and the schemas in scripts/og_claim.py, scripts/og_paper.py, and scripts/og_counter.py. Do not copy any external rubric.
 
-1. Run `python3 scripts/helper.py init-rubric` to seed private starter files in gitignored `state/rubrics/` from the local schemas (`scripts/og_*.py`) + live `og doctrine --hub rd`, then author clear, concise, original rubrics (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`) grounded strictly in `og doctrine --hub rd`. Focus on crisp decision boundaries (relation choice, direct vs. hedged/cited evidence, verdict/directionality, tight dose-free verbatim quotes, and `RELEASE:` refusals), without prescribing boilerplate `note` phrasing.
+1. Run `python3 scripts/helper.py sync-tables` (optional, for official HGNC/HP/MONDO/ORPHA/GO definitions) and `python3 scripts/helper.py init-rubric` to seed private starter files in gitignored `state/rubrics/`. Author clear, concise, original rubrics (`claim-rubric.md`, `paper-rubric.md`, `counter-rubric.md`) grounded strictly in the live rules and plain-language schema. Cover general decision boundaries (entity identity/acronym collisions vs. ontology definitions, actor direction, `activates`/`inhibits`/`binds` vs. directionless `modulates`, bare pathways/bystanders/markers, direct vs. hedged/cited findings vs. speculation/VUS disclaimers, tight dose-free verbatim quotes, and `RELEASE:` refusals), without case-specific entity names or boilerplate `note` phrasing.
 2. Benchmark my configured backend (`state/config.json`) offline with `python3 scripts/og_kit.py run --backend <backend>` and `python3 scripts/og_kit.py run --backend <backend> --kinds`.
-3. Create a private gitignored boundary-case fixture file (`state/boundary-fixtures.json`, matching `kit/og_claims/fixtures.json`) covering subtle edge cases in biomedical abstracts, and run `python3 scripts/og_kit.py run --backend <backend> --fixtures state/boundary-fixtures.json`.
-4. Iterate on `state/rubrics/` (and test effort/temperature settings if helpful) until offline accuracy is high with near-zero repair turns and no regressions, keeping each rubric compact enough for fast prompt-cache reuse.
-5. Stop before any live submissions and report the offline score, repair rate, latency, and any edge cases still uncertain so I can approve a small live pilot (e.g., 15-20 tasks) and audit settled disagreements with `og show`.
+3. Create two gitignored fixture files matching `kit/og_claims/fixtures.json`: a dev boundary suite (`state/boundary-fixtures.json`) and a separate untouched holdout suite (`state/holdout-fixtures.json`). Test rubric changes on the dev suite and verify generalization on the untouched holdout.
+4. Iterate on `state/rubrics/` (and test effort/temperature settings if helpful) until accuracy is high with near-zero repair turns and no holdout regressions. Keep each rubric compact — compress overlapping rules instead of appending long patch lists — and avoid over-correcting toward `not_stated`.
+5. Stop before any live submissions and report dev score, untouched holdout score, `og_kit` score, repair rate, latency, and any uncertain edge cases so I can approve a small live pilot (e.g., 20-30 tasks, using `--wait-s 1800 --no-note --skip-switched-off` if `og board` shows stale `not-open` rows) and audit settled disagreements and error direction with `og show`.
 ```
 
 ---
