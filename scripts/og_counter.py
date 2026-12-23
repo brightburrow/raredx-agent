@@ -12,6 +12,7 @@ unless none_found)}, as og served it with a counter take on 12 Dec 2026.
 
 import os
 import sys
+from typing import Any, Optional, Sequence
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import og_claim  # noqa: E402
@@ -71,7 +72,7 @@ def counter_context(take: dict, source: bytes, claim: dict) -> dict:
 def prompt_view(ctx: dict) -> str:
     c = ctx["claim"]
 
-    def ids(label, cid, names):
+    def ids(label: str, cid: Any, names: Optional[Sequence[Any]]) -> str:
         clean_id = og_claim._clean_line(cid)
         clean_names = [n for n in (og_claim._clean_line(x) for x in (names or [])) if n]
         return f"{label}: {clean_id}" + (f"  (names in the pinned tables: {'; '.join(clean_names)})" if clean_names else "")

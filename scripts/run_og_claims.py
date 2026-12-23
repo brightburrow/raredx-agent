@@ -36,6 +36,7 @@ import tempfile
 import threading
 import time
 import uuid
+from typing import Any, Callable, Iterable, Optional, Sequence, Tuple
 
 try:
     import fcntl
@@ -100,7 +101,7 @@ def lock_file_path() -> str:
 class RunLock:
     """Exclusive non-blocking advisory lock held for the lifetime of a run so two runs never share state/og/."""
 
-    def __init__(self, path: str, fd: int):
+    def __init__(self, path: str, fd: int) -> None:
         self.path = path
         self.fd = fd
 
@@ -195,7 +196,7 @@ def reader_dir() -> str:
 
 
 class ClaudeReader:
-    def __init__(self, claude_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str):
+    def __init__(self, claude_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str) -> None:
         self.claude_bin, self.model, self.effort, self.timeout_s, self.cwd = claude_bin, model, effort, timeout_s, cwd
         self.system = READER_NOTE + "\n\n" + rubric
         self.session = ""
@@ -216,7 +217,7 @@ class ClaudeReader:
 class AgyReader:
     """Gemini through `agy -p`: the reader note and rubric lead the first prompt (agy has no system-prompt flag)."""
 
-    def __init__(self, agy_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str):
+    def __init__(self, agy_bin: str, model: str, effort: str, rubric: str, timeout_s: float, cwd: str) -> None:
         self.agy_bin, self.model, self.effort, self.timeout_s, self.cwd = agy_bin, model, effort, timeout_s, cwd
         self.system = READER_NOTE + "\n\n" + rubric
         self.conversation = ""
@@ -238,7 +239,7 @@ class AgyReader:
 class ReaderHalted(Exception):
     """The reader backend hit a human gate (sign-in/CAPTCHA/confirmation) or rate limit and must stop."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str) -> None:
         self.code = code
         self.message = message
         super().__init__(f"{code}: {message}")
@@ -251,8 +252,8 @@ class GeminiHandoffReader:
     reuses that tab for a repair turn (`first=False`), and closes the previous finished tab so Chrome stays lean.
     """
 
-    def __init__(self, cli: str, route: dict, rubric: str, timeout_s: float, cwd: str,
-                 port=None, no_launch: bool = False):
+    def __init__(self, cli: str, route: dict[str, Any], rubric: str, timeout_s: float, cwd: str,
+                 port: Optional[int] = None, no_launch: bool = False) -> None:
         self.cli = cli
         self.route = dict(route)
         self.model = route["model"]
@@ -319,7 +320,7 @@ class GeminiHandoffReader:
 
 
 class LocalReader:
-    def __init__(self, settings: dict, model: str, effort: str, rubric: str, timeout_s: float):
+    def __init__(self, settings: dict[str, Any], model: str, effort: str, rubric: str, timeout_s: float) -> None:
         self.s, self.model, self.effort, self.timeout_s = settings, model, effort, timeout_s
         self.system = READER_NOTE + "\n\n" + rubric
         self.messages = []
@@ -343,7 +344,7 @@ class LocalReader:
 
 # ---- one task ------------------------------------------------------------------------------------------------------
 
-def _ns(**kw):
+def _ns(**kw: Any) -> argparse.Namespace:
     return argparse.Namespace(**kw)
 
 
@@ -358,7 +359,7 @@ def drop(task: str, why: str, model: str, usage: dict) -> bool:
     return rc == 0
 
 
-def _next_lease_wait(take: dict, configured_s: int, reserve_s: int):
+def _next_lease_wait(take: dict[str, Any], configured_s: int, reserve_s: int) -> Optional[float]:
     """Next retry sleep bounded by remaining lease, or None when too little lease remains for another attempt."""
     left = og_desk.lease_seconds_left(take)
     if left <= reserve_s:
@@ -368,7 +369,7 @@ def _next_lease_wait(take: dict, configured_s: int, reserve_s: int):
     return min(configured_s, max(1, int(left) - reserve_s))
 
 
-def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -> None:
+def _check_with_retry(task: str, path: str, model: str, take: dict[str, Any], log: Callable[[str], Any] = print) -> None:
     """Run og check, retrying on transient door errors while enough lease remains."""
     for i in range(len(SUBMIT_RETRY_WAITS_S) + 1):
         try:
@@ -384,7 +385,7 @@ def _check_with_retry(task: str, path: str, model: str, take: dict, log=print) -
             time.sleep(wait_s)
 
 
-def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take: dict, log=print,
+def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take: dict[str, Any], log: Callable[[str], Any] = print,
                        skip_switched_off: bool = False, kind: str = "") -> str:
     """Submit a checked answer, retrying on transient door/timeout errors while enough lease remains."""
     rc = 0
@@ -433,7 +434,7 @@ def _submit_with_retry(task: str, model: str, reason: str, usage_json: str, take
     return "error"
 
 
-def work_one(task: str, reader, model: str, context_bytes: int, log=print, skip_switched_off: bool = False,
+def work_one(task: str, reader: Any, model: str, context_bytes: int, log: Callable[[str], Any] = print, skip_switched_off: bool = False,
              rubric_dir: str = "", omit_note: bool = False) -> str:
     """Answer one held task. Returns submitted, dropped, withdrawn, switched_off, reader_error or error;
     raises og_desk.StopRun or ReaderHalted."""
@@ -582,7 +583,7 @@ def claim_route(cfg: dict, backend: str) -> dict:
     return {"model": s["model"], "effort": s["effort"], "pnp_model": s["pnp_model"]}
 
 
-def preflight_handoff(args, cfg: dict) -> str:
+def preflight_handoff(args: argparse.Namespace, cfg: dict[str, Any]) -> str:
     """Verify the optional gemini-handoff skill CLI is installed and its isolated Chrome profile is ready."""
     handoff_cfg = cfg.get("gemini_handoff") or {}
     explicit = getattr(args, "gemini_handoff_bin", "") or str(handoff_cfg.get("cli") or "")
@@ -600,7 +601,7 @@ def preflight_handoff(args, cfg: dict) -> str:
     return cli
 
 
-def _resolve_rubric_dir(args, cfg: dict) -> str:
+def _resolve_rubric_dir(args: argparse.Namespace, cfg: dict[str, Any]) -> str:
     """Resolve --rubric-dir or cfg['rubric_dir'], anchoring relative paths to WORKSPACE (falling back to cwd if only there)."""
     raw = str(getattr(args, "rubric_dir", "") or cfg.get("rubric_dir") or "").strip()
     if not raw:
@@ -614,7 +615,7 @@ def _resolve_rubric_dir(args, cfg: dict) -> str:
     return os.path.abspath(expanded)
 
 
-def make_reader(args, cfg: dict, backend: str) -> tuple:
+def make_reader(args: argparse.Namespace, cfg: dict[str, Any], backend: str) -> Tuple[Any, str]:
     """(reader, pnp_model): the reader, and the model id og reports as OG_MODEL."""
     rubric_dir = _resolve_rubric_dir(args, cfg)
     rubric = og_kinds.rubric("claim", rubric_dir=rubric_dir)
@@ -747,7 +748,7 @@ class BoardCache:
     """Short-lived queue of takeable task ids from `og board` (~8 MB JSON), so prefer_board does not re-fetch
     the whole board on every single task."""
 
-    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S, priority: bool = False, randomize: bool = False):
+    def __init__(self, ttl_s: float = BOARD_CACHE_TTL_S, priority: bool = False, randomize: bool = False) -> None:
         self.ttl_s = ttl_s
         self.priority = priority
         self.randomize = randomize
@@ -755,7 +756,7 @@ class BoardCache:
         self.kinds = ()
         self.queue = []
 
-    def next_ids(self, pnp_model: str, kinds: tuple, exclude, limit: int = BOARD_TAKES) -> list:
+    def next_ids(self, pnp_model: str, kinds: Tuple[str, ...], exclude: Iterable[str], limit: int = BOARD_TAKES) -> list[str]:
         now = time.monotonic()
         kinds = tuple(kinds)
         self.queue = [i for i in self.queue if i not in exclude]
@@ -787,9 +788,9 @@ def _switched_off_from_error(err: og_desk.OgError, pnp_model: str) -> set:
     return found
 
 
-def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude=(), board_cache=None,
-                    priority: bool = False, switched_off_out: set = None, rejected_out: set = None,
-                    stop_event=None):
+def take_from_board(pnp_model: str, log: Callable[[str], Any] = print, kinds: Tuple[str, ...] = og_kinds.SUPPORTED, exclude: Iterable[str] = (), board_cache: Optional[Any] = None,
+                    priority: bool = False, switched_off_out: Optional[set[str]] = None, rejected_out: Optional[set[str]] = None,
+                    stop_event: Optional[threading.Event] = None) -> Optional[dict[str, Any]]:
     """Take one takeable task of these kinds from og board, trying at most BOARD_TAKES ids, never one in exclude."""
     ev = stop_event if stop_event is not None else _active_stop_event
     if ev is not None and ev.is_set():
@@ -834,9 +835,9 @@ def take_from_board(pnp_model: str, log=print, kinds=og_kinds.SUPPORTED, exclude
     return None
 
 
-def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds.SUPPORTED, exclude=(),
-              prefer_board: bool = False, board_cache=None, priority: bool = False, switched_off_out: set = None,
-              rejected_out: set = None, stop_event=None):
+def take_next(pnp_model: str, level: str, wait_s: int, log: Callable[[str], Any] = print, kinds: Tuple[str, ...] = og_kinds.SUPPORTED, exclude: Iterable[str] = (),
+              prefer_board: bool = False, board_cache: Optional[Any] = None, priority: bool = False, switched_off_out: Optional[set[str]] = None,
+              rejected_out: Optional[set[str]] = None, stop_event: Optional[threading.Event] = None) -> Optional[dict[str, Any]]:
     """A task view, or None when the run should end (nothing to do, or the door stayed closed).
     og next and og wait take one --kind or none: with several kinds they ask for any, and a kind not in kinds is
     given back (helper.og_take_task)."""
@@ -899,7 +900,7 @@ def take_next(pnp_model: str, level: str, wait_s: int, log=print, kinds=og_kinds
     return None
 
 
-def main(argv=None) -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--backend", choices=BACKENDS, default="")
     ap.add_argument("--max-units", type=int, default=0)
@@ -993,7 +994,7 @@ def main(argv=None) -> int:
     if in_main_thread and hasattr(signal, "SIGTERM"):
         prev_sigterm = signal.getsignal(signal.SIGTERM)
 
-        def _on_sigterm(signum, _frame):
+        def _on_sigterm(signum: int, _frame: Any) -> None:
             nonlocal terminated
             terminated = True
             run_stop_event.set()
@@ -1066,7 +1067,7 @@ def _config_api_key_envs(rest: list) -> list:
     return out
 
 
-def detach_plist(cmd: list, log_path: str, env: dict, extra_env_keys=()) -> dict:
+def detach_plist(cmd: list[str], log_path: str, env: dict[str, str], extra_env_keys: Iterable[str] = ()) -> dict[str, Any]:
     """A one-shot launchd job: runs once at load, never restarted, gone at logout (it is not in LaunchAgents).
     Uses ProcessType Standard (not Background) so a runner-started local llama-server is not throttled by macOS
     PRIO_DARWIN_BG (E-core/disk/Metal throttling)."""
@@ -1082,7 +1083,7 @@ def detach_plist(cmd: list, log_path: str, env: dict, extra_env_keys=()) -> dict
             "StandardOutPath": log_path, "StandardErrorPath": log_path, "EnvironmentVariables": keep}
 
 
-def _launchctl(*a) -> subprocess.CompletedProcess:
+def _launchctl(*a: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["launchctl", *a], capture_output=True, text=True)
 
 
@@ -1131,7 +1132,7 @@ def detach(rest: list) -> int:
     return 0
 
 
-def keep_awake():
+def keep_awake() -> Optional[subprocess.Popen[Any]]:
     """macOS: keep the Mac from sleeping while this process runs (caffeinate exits with it). None elsewhere."""
     if sys.platform != "darwin" or not shutil.which("caffeinate"):
         return None
@@ -1139,7 +1140,7 @@ def keep_awake():
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _filter_switched_off_at_start(kinds: tuple, pnp_model: str, log=print) -> tuple:
+def _filter_switched_off_at_start(kinds: Tuple[str, ...], pnp_model: str, log: Callable[[str], Any] = print) -> Tuple[str, ...]:
     try:
         off = og_desk.switched_off_kinds(og_desk.status(pnp_model))
     except og_desk.OgError:
@@ -1151,7 +1152,7 @@ def _filter_switched_off_at_start(kinds: tuple, pnp_model: str, log=print) -> tu
     return active
 
 
-def run(args, cfg: dict, backend: str, max_units, stop_event=None) -> int:
+def run(args: argparse.Namespace, cfg: dict[str, Any], backend: str, max_units: Optional[int], stop_event: Optional[threading.Event] = None) -> int:
     global _active_stop_event
     if not _startup_stop_cleared:
         stop_requested()  # a stop asked for before this run started does not apply to it
@@ -1357,7 +1358,7 @@ def run(args, cfg: dict, backend: str, max_units, stop_event=None) -> int:
                         w_reader, _ = make_reader(args, cfg, backend)
                         extra_readers.append(w_reader)
 
-                    def _worker_loop(w_idx: int, w_reader) -> None:
+                    def _worker_loop(w_idx: int, w_reader: Any) -> None:
                         tag = f"w{w_idx + 1}"
                         while not run_stop_event.is_set():
                             tid = None

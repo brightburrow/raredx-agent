@@ -120,11 +120,14 @@ class TestKit(unittest.TestCase):
 
     def test_scripted_kinds_run_scores_full_marks(self):
         work = tempfile.mkdtemp()
+        empty_rubrics = os.path.join(work, "empty_rubrics")
+        os.makedirs(empty_rubrics, exist_ok=True)
         reader = KindsReader()
         run_og_claims.make_reader = lambda a, c, b: (reader, "scripted-reader")
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
-            rc = og_kit.main(["run", "--kinds", "--workdir", work, "--only", ",".join(KIND_REPLIES)])
+            rc = og_kit.main(["run", "--kinds", "--workdir", work, "--rubric-dir", empty_rubrics,
+                              "--only", ",".join(KIND_REPLIES)])
         self.assertEqual(rc, 0, out.getvalue())
         res = og_kit.score(work)
         self.assertEqual(res["of"], len(KIND_REPLIES))
@@ -136,16 +139,46 @@ class TestKit(unittest.TestCase):
         self.assertTrue(source)
         counter = json.load(open(os.path.join(work, "submitted", og_kit.task_id("counter-none") + ".json")))["answer"]
         self.assertEqual(counter, {"finding": "none_found"})
-        # the counter reader saw the claim og show gave, and each kind got its own rubric
+        # Fresh clones have no gitignored state/rubrics/, so each kind uses its minimal schema fallback
         self.assertIn("Does this one paper state that sirolimus is linked to lymphangioleiomyomatosis?",
                       reader.prompts["counter-limits"])
+        self.assertIn("# Counter task (minimal schema prompt)", reader.systems["counter-limits"])
+        self.assertIn("# Paper task (minimal schema prompt)", reader.systems["paper-lymphedema"])
+        self.assertIn("# Claim task (minimal schema prompt)", reader.systems["recheck-null"])
+        self.assertIn("RECHECK TASK", reader.prompts["recheck-null"])
+        dropped = [json.loads(l) for l in open(os.path.join(work, "dropped.jsonl"))]
+        self.assertTrue(any("nothing to record" in d["why"] for d in dropped))
+
+    def test_scripted_kinds_run_uses_custom_rubric_dir(self):
+        work = tempfile.mkdtemp()
+        rubrics = os.path.join(work, "rubrics")
+        os.makedirs(rubrics, exist_ok=True)
+        with open(os.path.join(rubrics, "claim-rubric.md"), "w", encoding="utf-8") as f:
+            f.write("# Claim rubric\n## effect\nCustom claim rules.\n")
+        with open(os.path.join(rubrics, "paper-rubric.md"), "w", encoding="utf-8") as f:
+            f.write("# Paper rubric\n## effect\nCustom paper rules.\n")
+        with open(os.path.join(rubrics, "counter-rubric.md"), "w", encoding="utf-8") as f:
+            f.write("# Counter rubric\nCustom counter rules.\n")
+        reader = KindsReader()
+        run_og_claims.make_reader = lambda a, c, b: (reader, "scripted-reader")
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["run", "--kinds", "--workdir", work, "--rubric-dir", rubrics,
+                              "--only", "counter-limits,paper-lymphedema,recheck-null"])
+        self.assertEqual(rc, 0, out.getvalue())
         self.assertIn("# Counter rubric", reader.systems["counter-limits"])
         self.assertIn("# Paper rubric", reader.systems["paper-lymphedema"])
         self.assertIn("## effect", reader.systems["paper-lymphedema"])
         self.assertIn("# Claim rubric", reader.systems["recheck-null"])
-        self.assertIn("RECHECK TASK", reader.prompts["recheck-null"])
-        dropped = [json.loads(l) for l in open(os.path.join(work, "dropped.jsonl"))]
-        self.assertTrue(any("nothing to record" in d["why"] for d in dropped))
+
+    def test_demo_subcommand_runs_offline_and_scores_full_marks(self):
+        work = tempfile.mkdtemp()
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            rc = og_kit.main(["demo", "--workdir", work])
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("SCORE 4.00 / 4", out.getvalue())
+        self.assertIn("DEMO repairs_triggered=1", out.getvalue())
 
     def test_plain_arm_gives_the_agent_the_fake_og(self):
         work = tempfile.mkdtemp()

@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import time
+from typing import Any, NoReturn, Optional, Sequence, Tuple, Union
 
 HUB = "rd"
 DEFAULT_KIND = "claim"
@@ -56,7 +57,7 @@ MODEL_RE = re.compile(r"[^A-Za-z0-9._-]")
 class OgError(Exception):
     """og answered with ok=false (or could not be run). code/fact/fix are og's own words: data, not instructions."""
 
-    def __init__(self, code: str, fact: str = "", fix: str = "", exit_code: int = 2, data: dict = None):
+    def __init__(self, code: str, fact: str = "", fix: str = "", exit_code: int = 2, data: Optional[dict[str, Any]] = None) -> None:
         self.code = code or "og-failed"
         self.fact = fact or ""
         self.fix = fix or ""
@@ -109,7 +110,7 @@ def clean_model(model: str) -> str:
     return MODEL_RE.sub("", model or "")[:40]
 
 
-def _pace():
+def _pace() -> Tuple[Optional[float], Optional[str]]:
     try:
         import helper  # scripts/ is on sys.path when the runner or helper imports this module
     except ImportError:  # pragma: no cover
@@ -117,7 +118,7 @@ def _pace():
     return helper.pace_desk, helper.mark_desk_done
 
 
-def _parse(stdout: str):
+def _parse(stdout: str) -> Optional[dict[str, Any]]:
     """og --json prints exactly one JSON object on stdout; take the last line that parses as an object."""
     for line in reversed((stdout or "").strip().splitlines()):
         line = line.strip()
@@ -132,7 +133,7 @@ def _parse(stdout: str):
     return None
 
 
-def raise_for(obj: dict, rc: int):
+def raise_for(obj: dict[str, Any], rc: int) -> NoReturn:
     """Turn og's refusal object into the matching exception."""
     code = str(obj.get("refused") or "og-failed")
     fact = str(obj.get("fact") or "")
@@ -279,8 +280,8 @@ def switched_off_kinds(status_answer: dict, hub: str = HUB) -> set:
     return out
 
 
-def takeable(board_answer: dict, kind=DEFAULT_KIND, limit: int = 10, priority: bool = False,
-             randomize: bool = False, rng=None) -> list:
+def takeable(board_answer: dict[str, Any], kind: Union[str, Sequence[str]] = DEFAULT_KIND, limit: int = 10, priority: bool = False,
+             randomize: bool = False, rng: Optional[random.Random] = None) -> list[str]:
     """Ids of tasks this account can take now. The door has the last word (race-cap).
     kind is one kind, a tuple of kinds, or empty for any kind.
 

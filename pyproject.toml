@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raredx-agent"
+version = "0.3.0"
+description = "Token-efficient, multi-backend verification harness and offline evaluation kit for OpenGoat Rare Diseases Map (Hub v2 / og)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Bright Burrow Labs" },
+]
+keywords = ["biomedical-ai", "agent-harness", "evaluation", "rare-diseases", "opengoat"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://brightburrowlabs.com"
+Repository = "https://github.com/brightburrow/raredx-agent"

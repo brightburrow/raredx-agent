@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+from typing import Any, Optional, Sequence
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,12 +49,12 @@ def id_prefix(cid: str) -> str:
     return s.split("_", 1)[0]
 
 
-def _escape_fences(text) -> str:
+def _escape_fences(text: Any) -> str:
     """Neutralize embedded '<<<'/'>>>' fence markers inside untrusted data blocks."""
     return _FENCE_RUN_RE.sub(lambda m: " ".join(m.group(0)), str(text or ""))
 
 
-def _clean_line(text) -> str:
+def _clean_line(text: Any) -> str:
     """Sanitize untrusted single-line metadata (collapse control/newline chars and neutralize fence markers)."""
     return _escape_fences(_CTRL_LINE_RE.sub(" ", str(text or "")).strip())
 
@@ -119,7 +120,7 @@ CLAIM_SCHEMA = {
 DEFAULT_CONTEXT_BYTES = 16000
 
 
-def _type_of(v) -> str:
+def _type_of(v: Any) -> str:
     if v is None:
         return "null"
     if isinstance(v, bool):
@@ -148,7 +149,7 @@ def _anchor_pattern(pat: str) -> str:
     return pat
 
 
-def schema_fails(s: dict, v, path: str = "answer"):
+def schema_fails(s: dict[str, Any], v: Any, path: str = "answer") -> Optional[str]:
     """The first way v fails schema s, as '<path>: <rule>', or None (the subset of JSON Schema og's check uses)."""
     t = _type_of(v)
     if "type" in s:
@@ -359,7 +360,7 @@ def claim_context(take: dict, source: bytes, context_bytes: int = DEFAULT_CONTEX
 
 def prompt_view(ctx: dict) -> str:
     """The task as the reader sees it. Everything from the hub is framed as data."""
-    def ids(label, cid, names):
+    def ids(label: str, cid: Any, names: Optional[Sequence[Any]]) -> str:
         clean_id = _clean_line(cid)
         clean_names = [n for n in (_clean_line(x) for x in (names or [])) if n]
         return f"{label}: {clean_id}" + (f"  (names in the pinned tables: {'; '.join(clean_names)})" if clean_names else "")
@@ -401,7 +402,7 @@ def prompt_view(ctx: dict) -> str:
 
 # ---- the answer ----------------------------------------------------------------------------------------------------
 
-def _resolve(source: bytes, window: tuple, item, label: str, context_window: tuple = None) -> dict:
+def _resolve(source: bytes, window: tuple[int, int], item: Any, label: str, context_window: Optional[tuple[int, int]] = None) -> dict[str, Any]:
     """A quote (or {quote[, start, end]}) as the source's exact bytes and UTF-8 offsets:
     passage window first, then the shown context slice (if given), then the whole source."""
     import helper

@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import agy_cli  # noqa: E402
@@ -138,7 +139,7 @@ def _cli_prefix(cli: str) -> list:
     return [cli]
 
 
-def _valid_port(value):
+def _valid_port(value: Any) -> Optional[int]:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, float) and not value.is_integer():
@@ -150,7 +151,7 @@ def _valid_port(value):
     return p if 1 <= p <= 65535 else None
 
 
-def configured_port(explicit_port=None, home: str = "") -> int:
+def configured_port(explicit_port: Any = None, home: str = "") -> int:
     p = _valid_port(explicit_port)
     if p is not None:
         return p
@@ -167,7 +168,7 @@ def configured_port(explicit_port=None, home: str = "") -> int:
     return DEFAULT_PORT
 
 
-def _parse_json_stdout(stdout: str):
+def _parse_json_stdout(stdout: str) -> Optional[dict[str, Any]]:
     text = (stdout or "").strip()
     if not text:
         return None
@@ -191,7 +192,7 @@ def _parse_json_stdout(stdout: str):
     return None
 
 
-def doctor(cli: str, *, launch: bool = True, port=None, timeout_s: float = 35.0) -> tuple:
+def doctor(cli: str, *, launch: bool = True, port: Optional[int] = None, timeout_s: float = 35.0) -> Tuple[bool, str, dict[str, Any]]:
     """Run `gemini_handoff.py doctor [--launch] --json`. Returns (ok, message, payload)."""
     cmd = _cli_prefix(cli) + ["doctor", "--json"]
     if launch:
@@ -214,7 +215,7 @@ def doctor(cli: str, *, launch: bool = True, port=None, timeout_s: float = 35.0)
 
 def build_ask_cmd(cli: str, prompt_file: str, allowed_root: str, session: str, web_model: str,
                   effort: str = "medium", mode: str = "chat", timeout_s: float = 300.0,
-                  new_tab: bool = False, port=None, no_launch: bool = False) -> list:
+                  new_tab: bool = False, port: Optional[int] = None, no_launch: bool = False) -> list[str]:
     """Build the `ask` command with fail-closed --allowed-root and --prompt-file."""
     cmd = _cli_prefix(cli) + [
         "ask",
@@ -239,8 +240,8 @@ def build_ask_cmd(cli: str, prompt_file: str, allowed_root: str, session: str, w
     return cmd
 
 
-def invoke_handoff(cli: str, prompt: str, cwd: str, session: str, route: dict, timeout_s: float,
-                   first: bool = True, port=None, no_launch: bool = False) -> tuple:
+def invoke_handoff(cli: str, prompt: str, cwd: str, session: str, route: dict[str, Any], timeout_s: float,
+                   first: bool = True, port: Optional[int] = None, no_launch: bool = False) -> Tuple[str, str, dict[str, Any], str]:
     """Send one prompt through `agy-gemini-handoff ask`.
 
     Returns (status, reply, usage, meta):
@@ -310,7 +311,7 @@ def invoke_handoff(cli: str, prompt: str, cwd: str, session: str, route: dict, t
     return "ERROR", err, usage, meta
 
 
-def reset_session(cli: str, session: str, port=None) -> None:
+def reset_session(cli: str, session: str, port: Optional[int] = None) -> None:
     """Remove a finished session's saved tab binding (best effort)."""
     if not cli or not session:
         return

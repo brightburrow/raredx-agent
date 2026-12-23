@@ -13,6 +13,7 @@ source, maps names to the pack's ids, and checks the rd rules the schema leaves 
 
 import os
 import sys
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import og_claim  # noqa: E402
@@ -117,7 +118,7 @@ def prompt_view(ctx: dict) -> str:
     return "\n".join(lines)
 
 
-def _id_of(value, ids: dict, names: dict, label: str, warnings: list, problems: list) -> str:
+def _id_of(value: Any, ids: dict[str, str], names: dict[str, str], label: str, warnings: list[str], problems: list[str]) -> str:
     """The pack's id for what the reader wrote: an id (any case), or an entity's name (with a warning)."""
     v = str(value or "").strip()
     if v.upper() in ids:

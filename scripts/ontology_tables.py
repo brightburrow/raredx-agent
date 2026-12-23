@@ -21,6 +21,7 @@ import os
 import re
 import tempfile
 import urllib.request
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Tuple
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_TABLES_DIR = os.path.join(WORKSPACE, "state", "tables")
@@ -107,7 +108,7 @@ def _split_pipes(val: str) -> list:
     return out
 
 
-def parse_hgnc_tsv(stream) -> list:
+def parse_hgnc_tsv(stream: Iterable[str]) -> list[dict[str, Any]]:
     """Parse HGNC hgnc_complete_set.txt TSV into compact JSONL row dicts."""
     rows = []
     reader = csv.DictReader(stream, delimiter="\t")
@@ -136,7 +137,7 @@ def parse_hgnc_tsv(stream) -> list:
     return rows
 
 
-def iter_obo_terms(stream):
+def iter_obo_terms(stream: Iterable[str]) -> Iterator[dict[str, Any]]:
     """Yield parsed [Term] stanzas from an OBO text stream (skips obsolete terms)."""
     in_term = False
     cur = None
@@ -179,7 +180,7 @@ def iter_obo_terms(stream):
         yield cur
 
 
-def parse_obo_table(stream, prefix: str, default_kind: str = "", extract_orpha: bool = False):
+def parse_obo_table(stream: Iterable[str], prefix: str, default_kind: str = "", extract_orpha: bool = False) -> Tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse an OBO stream into rows for `prefix` (and optional ORPHA xref rows)."""
     rows = []
     orpha_best = {}  # orpha_id -> (priority, row)
@@ -246,12 +247,12 @@ def _download_text(url: str, timeout_s: int = 120) -> io.StringIO:
 
 def sync_tables(
     tables_dir: str = "",
-    only=None,
+    only: Optional[Sequence[str]] = None,
     force: bool = False,
     timeout_s: int = 120,
-    log=print,
-    downloader=None,
-) -> dict:
+    log: Callable[[str], Any] = print,
+    downloader: Optional[Callable[[str], str]] = None,
+) -> dict[str, Any]:
     """Download and build local ontology JSONL tables under `tables_dir` (default: state/tables/)."""
     target = tables_dir or DEFAULT_TABLES_DIR
     os.makedirs(target, exist_ok=True)

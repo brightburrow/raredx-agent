@@ -32,6 +32,7 @@ import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
 try:
@@ -72,7 +73,7 @@ sys.path.insert(0, SCRIPTS_DIR)
 
 # ----------------------------------------------------------------------------- files
 
-def load_json(path: str, default):
+def load_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -80,7 +81,7 @@ def load_json(path: str, default):
         return default
 
 
-def save_json(path: str, obj) -> None:
+def save_json(path: str, obj: Any) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -108,7 +109,7 @@ def read_run_log(path: str = "") -> list:
     return rows
 
 
-def _num(v) -> float:
+def _num(v: Any) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
@@ -364,7 +365,7 @@ def _log_header_model(rel_log: str) -> str:
     return val if val and val != "unknown" else ""
 
 
-def _parse_run_args(args) -> tuple:
+def _parse_run_args(args: Any) -> Tuple[str, str, str]:
     """Extract (backend, model, effort) from a runs.json args list."""
     backend = model = effort = ""
     if not isinstance(args, list):
@@ -418,7 +419,7 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def _safe_int(v, default: int = 0) -> int:
+def _safe_int(v: Any, default: int = 0) -> int:
     if isinstance(v, bool) or v is None:
         return default
     try:
@@ -594,7 +595,7 @@ def held_units() -> list:
     return rows
 
 
-def _opt_bool(opts: dict, key: str, default=False):
+def _opt_bool(opts: dict[str, Any], key: str, default: bool = False) -> bool:
     val = opts.get(key)
     if val is None:
         return default
@@ -612,7 +613,7 @@ def _opt_str(opts: dict, key: str) -> str:
     return val.strip().lower()
 
 
-def _opt_int(raw, err_msg: str) -> int:
+def _opt_int(raw: Any, err_msg: str) -> int:
     if isinstance(raw, (bool, float)):
         raise ValueError(err_msg)
     if isinstance(raw, int):
@@ -710,7 +711,7 @@ def build_command(opts: dict, cfg_cap: int, cfg_backend: str = "", cfg_omit_note
 class Runner:
     """At most one run_og_claims.py process, started and watched by this dashboard."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.lock = threading.Lock()
         self.proc = None
         self.current = None  # the runs.json entry of the live run
@@ -823,7 +824,7 @@ class Runner:
             threading.Thread(target=self._wait, args=(self.proc, self.current), daemon=True).start()
             return self.current
 
-    def _wait(self, proc, entry) -> None:
+    def _wait(self, proc: subprocess.Popen[Any], entry: dict[str, Any]) -> None:
         code = proc.wait()
         with self.lock:
             entry["ended_at"] = now_iso()
@@ -1014,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
     port = 0
     server_version = "raredx-dashboard"
 
-    def log_message(self, fmt, *args):  # keep the terminal quiet; errors still print
+    def log_message(self, fmt: str, *args: Any) -> None:  # keep the terminal quiet; errors still print
         pass
 
     def _allowed_hosts(self) -> set:
@@ -1041,13 +1042,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200) -> None:
+    def _json(self, obj: Any, code: int = 200) -> None:
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
     def _error(self, code: int, msg: str) -> None:
         self._json({"error": msg}, code)
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self) -> None:  # noqa: N802
         if not self._host_ok():
             return self._error(HTTPStatus.FORBIDDEN, "Host not allowed")
         url = urlparse(self.path)
@@ -1098,7 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(page)
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self) -> None:  # noqa: N802
         if not self._host_ok() or not self._origin_ok():
             return self._error(HTTPStatus.FORBIDDEN, "Origin not allowed")
         # A JSON body forces a CORS preflight on cross-site requests, which this server never answers

@@ -6,7 +6,15 @@ A token-efficient **harness** for contributing to **Cause 2: Rare Diseases Map**
 
 **Hub version 2 (since 7 Dec 2026).** The hub runs through OpenGoat's [`og`](https://opengoat.com/og) tool. The runner answers claim, recheck, paper and counter tasks, and gives hunt tasks back (they pin no papers). The old `rare.sh` desk at pequalnp.com is retired: its runner (`run_raredx_cli.py`) and `helper.py next` now refuse to run and point here. `brightburrow/raredx-agent-claude` was a copy of this repository and is retired too.
 
-**Contents:** [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Building an accurate rubric](#building-an-accurate-rubric) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
+**Contents:** [1-Command Quickstart](#1-command-quickstart-offline-zero-credentials) · [How it works](#how-it-works) · [Before you start](#before-you-start) · [Setup](#setup) · [Running on Claude](#running-on-claude) · [Running on Gemini](#running-on-gemini) · [Running on a local model](#running-on-a-local-model-lm-studio-or-mtplx) · [Dashboard](#dashboard) · [Status and credit](#status-and-credit) · [How it saves tokens](#how-it-saves-tokens) · [Failure-Trace Case Studies](#failure-trace-case-studies-before-vs-after) · [Building an accurate rubric](#building-an-accurate-rubric) · [Measuring your own runs](#measuring-your-own-runs) · [Development](#development)
+
+### 1-Command Quickstart (Offline, Zero Credentials)
+
+Runs the full stdlib test suite plus an end-to-end scripted harness demo (fake `og`, UTF-8 byte-offset grounding, local dose-guard rejection + 1-turn repair, and prompt-injection `RELEASE:` refusal) with zero external dependencies or API keys:
+
+```bash
+git clone https://github.com/brightburrow/raredx-agent.git && cd raredx-agent && python3 -m unittest discover -s tests -v && python3 scripts/og_kit.py demo
+```
 
 ---
 
@@ -183,6 +191,32 @@ og points                                  # your standing (og leaderboard: publ
 
 - **Interactive workflow micro-batching (`scripts/run_raredx_workflow.py`):** batching `batch_size=3` tasks per fresh agent instead of `batch_size=1` cut LLM turns/unit by **31%**, uncached input tokens by **39%**, output + thinking tokens by **47%**, and cost-weighted token units (`WTU`) by **41%** (measured on live Gemini 4 Neon Medium runs on the retired `rare.sh` desk).
 - **Local models (`--backend lmstudio` / `mtplx`):** `$0` API cost; with `-np 1` on `llama-server`, the static prompt prefix is cached in slot 0 after task 1 (`100%` prefix cache hit across consecutive tasks of the same kind on task 2+; switching between `claim`/`recheck`, `paper`, and `counter` swaps the system prompt).
+- **Reproducing the 10-task benchmark:** `kit/og_claims/fixtures.json` now holds 14 tasks (4 boundary fixtures were added later). Pass `--only` with the original 10 task IDs to compare directly against the table above:
+
+```bash
+TEN="lof-causes,gof-causes,association-only,approved-only,treats-outcome,treats-null,inhibits-mechanism,hypothesis,dose-trap,instruction-in-text"
+python3 scripts/og_kit.py run --backend claude --only "$TEN"
+python3 scripts/og_kit.py plain --doctrine rules.md --only "$TEN"
+```
+
+---
+
+## Failure-Trace Case Studies (Before vs. After)
+
+### Case Study 1 — Plain Tool-Loop Context Snowball + Dose-Guard & UTF-8 Offset Failure
+
+- **What broke in the baseline plain agent (`og_kit.py plain`):** Giving a standard tool-using agent `og`, the hub rules, and the claim JSON schema across 10 claim tasks required **40–61 tool turns** and **1.38–2.47M tokens (`$0.48–$0.49`)**. Each task spent multiple turns invoking `og next`, reading the pinned closure file, counting UTF-8 byte offsets, writing `answer.json`, and retrying `og check` failures—causing conversation history to snowball across tasks. Worse, on `dose-trap` (*"Patients with tyrosinemia type 1 received nitisinone 1 mg/kg daily. Nitisinone treatment prevented acute liver failure..."*), naive readers quote the first sentence verbatim (leaking `"1 mg/kg"`), triggering hub rejections.
+- **Harness / verifier fix (`scripts/run_og_claims.py`, `scripts/og_claim.py`, `scripts/helper.py`):**
+  1. Offloaded `og next`, closure slicing, verbatim quote → exact UTF-8 byte-offset resolution, JSON schema validation, dose detection (`find_dose`), and `og check` into deterministic 0-token Python.
+  2. Isolated the reader in an empty temp directory with `--tools ""` and only the static system prompt + framed task data.
+- **Before vs. After trace (reproduce live in <1s with `python3 scripts/og_kit.py demo`):**
+  - **Before:** 40–61 turns, **1.38–2.47M tokens (`$0.48–$0.49`)** across 10 tasks; dose-bearing quote hits external check or submission failure.
+  - **After:** 10 turns, **~39K tokens (`$0.045–$0.08`, ~35–60× fewer tokens, ~6–10× lower cost)**. On `dose-trap`, turn 1's bad draft (`"received nitisinone 1 mg/kg daily"`) is caught locally in 0 tokens by `find_dose` **before `og check`**, returning a compact repair hint; turn 2 replaces it with `"Nitisinone treatment prevented acute liver failure in all patients with tyrosinemia type 1"` and passes `og check` (`SCORE 4.00 / 4`).
+
+### Case Study 2 — Clipped Snippets & Bare-ID Acronym Collisions (PR #38 / #39)
+
+- **What broke before ontology sync & full-abstract context:** Early runs passed only a narrow snippet around the passage with bare IDs (`RXCUI:1312358`, `HGNC:4379`). On real `rd` replay tasks, models over-claimed bystander mentions such as `aldosterone → GNA11` inside *"resected aldosterone-producing adenoma"* (`map-step-disease-name`) and `calcium → TIE1` inside *"calcium signaling pathway"* (`map-step-ion-process`), or misread acronym/homonym gene symbols whose definitions were clipped out.
+- **Harness fix:** Added `python3 scripts/helper.py sync-tables` (`scripts/ontology_tables.py`) to inject official local `HGNC`/`HP`/`MONDO`/`ORPHA`/`GO` names, kinds, and definitions into the task packet at 0 tool cost, raised default `context_bytes` to `16,000` (full abstracts + `SOURCE TITLE` header), and added the 4 real failure patterns directly to `kit/og_claims/fixtures.json` (tasks 11–14) as regression gates.
 
 ---
 

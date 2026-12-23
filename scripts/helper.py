@@ -42,6 +42,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from typing import Any, Optional, Sequence, Tuple, Union
 
 try:  # POSIX file lock for the shared desk pacer; Windows falls back to unlocked pacing
     import fcntl
@@ -122,7 +123,7 @@ DOSE_PATTERNS = [
 DOSE_WARN_RE = re.compile("|".join("(?:%s)" % p for p in DOSE_PATTERNS), re.IGNORECASE)
 
 
-def find_dose(text: str):
+def find_dose(text: str) -> Optional[str]:
     """Return the first dose-like substring in text, or None."""
     if not isinstance(text, str):
         return None
@@ -223,7 +224,7 @@ def append_run_log(
     return entry
 
 
-def parse_iso_utc(ts: str):
+def parse_iso_utc(ts: str) -> Optional[datetime.datetime]:
     if not ts or not isinstance(ts, str):
         return None
     try:
@@ -232,7 +233,7 @@ def parse_iso_utc(ts: str):
         return None
 
 
-def _load_json(path: str, default):
+def _load_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -240,7 +241,7 @@ def _load_json(path: str, default):
         return default
 
 
-def _save_json(path: str, obj) -> None:
+def _save_json(path: str, obj: Any) -> None:
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     tmp = None
@@ -778,7 +779,7 @@ def decode_utf8_with_offsets(data: bytes) -> tuple:
     return "".join(parts), offsets
 
 
-def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="span") -> dict:
+def resolve_span_item(passage_bytes: bytes, item: Any, prefer_ranges: Optional[Sequence[Tuple[int, int]]] = None, label: str = "span") -> dict[str, Any]:
     if isinstance(item, str):
         quote = item
         explicit_start = None
@@ -821,7 +822,7 @@ def resolve_span_item(passage_bytes: bytes, item, prefer_ranges=None, label="spa
     if not matches:
         raise ValueError(f"{label}: quote not found verbatim in passage: {quote!r}")
 
-    def _span(s, e):
+    def _span(s: int, e: int) -> dict[str, Any]:
         return {"start": s, "end": e, "quote": passage_bytes[s:e].decode("utf-8")}
 
     if len(matches) == 1:
@@ -981,7 +982,7 @@ def build_verify(draft: dict, passage_bytes: bytes, allow_dose: bool = False) ->
     if not isinstance(raw_qs, list) or not raw_qs:
         raise ValueError(f"VERIFY relation={rel} requires 1 to 3 quotes")
 
-    def _fold_in(sentence: str, q: str):
+    def _fold_in(sentence: str, q: str) -> Optional[list[str]]:
         hits = find_normalized(sentence, q)
         subs = sorted({sentence[s:e] for s, e in hits})
         return subs[0] if len(subs) == 1 else None
@@ -1297,7 +1298,7 @@ def _is_stopped(res: subprocess.CompletedProcess) -> bool:
     return res.returncode == 120 or "STOPPED by a notice" in (res.stderr or "")
 
 
-def desk_with_retry(rare_args: list, pnp_model: str, pnp_link: str, tries: int = 3, backoff_s=(15, 45)) -> subprocess.CompletedProcess:
+def desk_with_retry(rare_args: list[str], pnp_model: str, pnp_link: str, tries: int = 3, backoff_s: Sequence[float] = (15, 45)) -> subprocess.CompletedProcess[str]:
     """Send one desk request; on 429/5xx/no answer wait and resend (paced), at most `tries` times in all.
     The lease stays ours on such failures, so resending is safe; a 410 or 400 is never retried."""
     res = run_rare_cmd(rare_args, pnp_model=pnp_model, pnp_link=pnp_link)
@@ -1692,7 +1693,7 @@ def cmd_stats(_args: argparse.Namespace) -> int:
 OG_STATE_DIR = os.path.join(STATE_DIR, "og")
 
 
-def _og():
+def _og() -> Any:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import og_desk
     return og_desk
@@ -1729,7 +1730,7 @@ def og_answer_file(task: str, given: str = "") -> str:
     return str(og_load_take(task).get("file") or "")
 
 
-def _og_wait_for_task(og, wait_s: int, model: str, kind: str = "") -> dict:
+def _og_wait_for_task(og: Any, wait_s: int, model: str, kind: str = "") -> dict[str, Any]:
     """og wait until a task is taken, for up to wait_s in all. og wait also wakes, with no task, when a verdict lands on one
     of our hand-ins or when the hub's rules change: wait again after a verdict; stop the run when the rules changed."""
     deadline = time.time() + wait_s
@@ -1747,14 +1748,14 @@ def _og_wait_for_task(og, wait_s: int, model: str, kind: str = "") -> dict:
         rem = deadline - time.time()
 
 
-def og_kinds_of(kind) -> tuple:
+def og_kinds_of(kind: Union[str, Sequence[str]]) -> Tuple[str, ...]:
     """The kinds a take may be: 'claim', 'claim,paper' or a tuple of kinds; () means any kind."""
     if isinstance(kind, (list, tuple)):
         return tuple(k for k in kind if k)
     return tuple(k.strip() for k in str(kind or "").split(",") if k.strip())
 
 
-def og_take_task(kind, model: str, level: str = "", wait_s: int = 0, task: str = "") -> dict:
+def og_take_task(kind: Union[str, Sequence[str]], model: str, level: str = "", wait_s: int = 0, task: str = "") -> dict[str, Any]:
     """Take one task (og next, or og wait), save the take, and give back a kind not in `kind` (one kind, a comma list
     or a tuple). Returns the task view. Raises og_desk errors (NothingToDo when the board has nothing for this account)."""
     og = _og()
@@ -1797,7 +1798,7 @@ def _og_meta(task: str) -> tuple:
     return view.get("kind") or "", str(view.get("level") or ""), float(price) if isinstance(price, (int, float)) else 0.0
 
 
-def _og_fail(e, task: str = "") -> int:
+def _og_fail(e: Any, task: str = "") -> int:
     """Print og's refusal (its words are data) and return og's exit code."""
     print(f"OG_REFUSED {e.code} (exit {e.exit_code}): {e.fact}", file=sys.stderr)
     if e.fix:
@@ -1876,13 +1877,13 @@ def cmd_og_held(args: argparse.Namespace) -> int:
     return 0
 
 
-def _og_claim():
+def _og_claim() -> Any:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import og_claim
     return og_claim
 
 
-def _og_kinds():
+def _og_kinds() -> Any:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import og_kinds
     return og_kinds
@@ -2087,7 +2088,7 @@ def cmd_check_og(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_init_rubric(args) -> int:
+def cmd_init_rubric(args: argparse.Namespace) -> int:
     import og_kinds
     res = og_kinds.init_rubrics(
         target_dir=args.dir or "",
@@ -2100,7 +2101,7 @@ def cmd_init_rubric(args) -> int:
     return 0
 
 
-def cmd_sync_tables(args) -> int:
+def cmd_sync_tables(args: argparse.Namespace) -> int:
     import og_claim
     import ontology_tables
     only = [x.strip() for x in (args.only or "").split(",") if x.strip()] or None
@@ -2127,7 +2128,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    def add_sub(name: str, **kw):
+    def add_sub(name: str, **kw: Any) -> argparse.ArgumentParser:
         return sub.add_parser(name, allow_abbrev=False, **kw)
 
     p_lu = add_sub("lookup", help="Search pinned ontology JSONL tables")

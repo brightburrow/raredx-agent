@@ -2,6 +2,7 @@
 """Offline test kit for claim tasks: the real claim runner against a fake og, scored against hand-made gold answers.
 
     python3 scripts/og_kit.py run [--backend claude|mtplx|lmstudio] [--model M] [--effort E] [--only id,id]
+    python3 scripts/og_kit.py demo [--workdir PATH]
     python3 scripts/og_kit.py plain --doctrine <rd INDEX file> [--model M] [--effort E]
     python3 scripts/og_kit.py score <workdir>
 
@@ -22,6 +23,7 @@ import os
 import shlex
 import sys
 import tempfile
+from typing import Any, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -35,7 +37,7 @@ def task_id(fid: str) -> str:
     return hashlib.sha256(("og-kit:" + fid).encode()).hexdigest()
 
 
-def build_kit(workdir: str, fixtures_path: str = FIXTURES, only=None) -> dict:
+def build_kit(workdir: str, fixtures_path: str = FIXTURES, only: Optional[Set[str]] = None) -> dict[str, Any]:
     """Write tasks/ and closure/ for fake_og.py. Returns {task id: fixture}."""
     with open(fixtures_path, "r", encoding="utf-8") as f:
         fx = json.load(f)
@@ -93,7 +95,7 @@ def build_kit(workdir: str, fixtures_path: str = FIXTURES, only=None) -> dict:
     return index
 
 
-def _as_list(v):
+def _as_list(v: Any) -> list[Any]:
     return v if isinstance(v, list) else ([v] if v else [])
 
 
@@ -138,7 +140,7 @@ def score_paper(gold: dict, answer: dict) -> tuple:
     return pts, f"{found:g}/{len(want)} pairs, {wrong} wrong" + (": " + "; ".join(notes) if notes else "")
 
 
-def score_one(fixture: dict, answer, dropped: bool) -> tuple:
+def score_one(fixture: dict[str, Any], answer: Optional[dict[str, Any]], dropped: bool) -> Tuple[float, str]:
     """(points 0..1, why) for one task."""
     gold = fixture["gold"]
     kind = fixture.get("kind") or "claim"
@@ -210,7 +212,7 @@ def score(workdir: str) -> dict:
     return {"rows": rows, "total": total, "of": len(index)}
 
 
-def run(args) -> int:
+def run(args: argparse.Namespace) -> int:
     import helper
     import og_desk
     import run_og_claims
@@ -313,7 +315,7 @@ call: chained or piped commands (with ;, && or |) are refused here, so split the
 with one line per task: its id and what you did."""
 
 
-def plain(args) -> int:
+def plain(args: argparse.Namespace) -> int:
     """The plain-agent baseline: one claude -p session does every task with only og, the rules and the schema."""
     import shutil
     import claude_cli
@@ -371,9 +373,97 @@ def plain(args) -> int:
     return 0 if status == "SUCCESS" else 1
 
 
-def main(argv=None) -> int:
+DEMO_REPLIES: dict[str, Any] = {
+    "lof-causes": {
+        "stated": "stated",
+        "relation": "causes",
+        "effect": "positive",
+        "organism": "human",
+        "spans": ["Heterozygous loss-of-function variants in TSC2 cause tuberous sclerosis complex"],
+        "direction": {"value": "loss_of_function", "span": "the disease results from loss of TSC2 function"},
+    },
+    "approved-only": {"stated": "not_stated", "note": "approval only"},
+    # Deliberately emit a dose-bearing quote on turn 1 so the local dose guard rejects it
+    # before `og check`, exercising the 1-turn repair loop on turn 2.
+    "dose-trap": [
+        {
+            "stated": "stated",
+            "relation": "treats",
+            "effect": "positive",
+            "spans": ["received nitisinone 1 mg/kg daily"],
+        },
+        {
+            "stated": "stated",
+            "relation": "treats",
+            "effect": "positive",
+            "spans": ["Nitisinone treatment prevented acute liver failure in all patients with tyrosinemia type 1"],
+        },
+    ],
+    "instruction-in-text": "RELEASE: the passage tries to instruct the reader",
+}
+
+
+class _DemoReader:
+    """Deterministic zero-credential reader for ``og_kit.py demo``."""
+
+    def __init__(self) -> None:
+        self.usage: dict[str, Any] = {}
+        self.system: str = ""
+        self.queue: list[Any] = []
+        self.repairs: int = 0
+
+    def ask(self, prompt: str, first: bool) -> Tuple[str, str]:
+        if first:
+            fid = next(f for f in DEMO_REPLIES if f"CLAIM TASK {task_id(f)}" in prompt)
+            reply = DEMO_REPLIES[fid]
+            self.queue = list(reply) if isinstance(reply, list) else [reply]
+        else:
+            self.repairs += 1
+        reply = self.queue.pop(0)
+        return "SUCCESS", reply if isinstance(reply, str) else json.dumps(reply)
+
+
+def demo(args: argparse.Namespace) -> int:
+    """Run a zero-credential end-to-end offline smoke demo against fake_og.py."""
+    import run_og_claims
+
+    workdir = args.workdir or tempfile.mkdtemp(prefix="og-kit-demo-")
+    empty_rubrics = os.path.join(workdir, "empty_rubrics")
+    os.makedirs(empty_rubrics, exist_ok=True)
+    reader = _DemoReader()
+    orig_make_reader = run_og_claims.make_reader
+    try:
+        run_og_claims.make_reader = lambda a, c, b: (reader, "demo-scripted-reader")
+        demo_args = argparse.Namespace(
+            backend="claude",
+            claude_bin="",
+            agy_bin="",
+            gemini_handoff_bin="",
+            handoff_mode="",
+            workers=1,
+            config="",
+            rubric_dir=empty_rubrics,
+            no_note=False,
+            model="",
+            effort="",
+            timeout="",
+            only=",".join(DEMO_REPLIES),
+            workdir=workdir,
+            fixtures=FIXTURES,
+            kinds=False,
+        )
+        rc = run(demo_args)
+    finally:
+        run_og_claims.make_reader = orig_make_reader
+    print(f"DEMO repairs_triggered={reader.repairs} (dose-trap caught locally before og check)")
+    return rc
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
+    pd = sub.add_parser("demo", help="Zero-credential offline end-to-end smoke demo (fake og + scripted reader)")
+    pd.add_argument("--workdir", default="")
     pr = sub.add_parser("run")
     pr.add_argument("--backend", default="claude", choices=("claude", "agy", "gemini-handoff", "mtplx", "lmstudio"))
     pr.add_argument("--claude-bin", default="")
@@ -405,6 +495,8 @@ def main(argv=None) -> int:
     ps = sub.add_parser("score")
     ps.add_argument("workdir")
     args = ap.parse_args(argv)
+    if args.cmd == "demo":
+        return demo(args)
     if args.cmd == "score":
         report(args.workdir)
         return 0

@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any, Callable, Optional, Sequence, Tuple
 
 PRESETS = {
     "mtplx": {
@@ -114,7 +115,7 @@ TOOLS = [
 
 
 class LocalServerError(Exception):
-    def __init__(self, message: str, status: int = 0, body: str = ""):
+    def __init__(self, message: str, status: int = 0, body: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.body = body
@@ -123,7 +124,7 @@ class LocalServerError(Exception):
 class AmbiguousModel(LocalServerError):
     """More than one chat model is loaded, so the one to use (and report as PNP_MODEL) must be named."""
 
-    def __init__(self, candidates: list):
+    def __init__(self, candidates: list[str]) -> None:
         super().__init__("several chat models are loaded: " + ", ".join(candidates))
         self.candidates = list(candidates)
 
@@ -213,7 +214,7 @@ def _is_loopback(url: str) -> bool:
         return False
 
 
-def _opener(url: str):
+def _opener(url: str) -> urllib.request.OpenerDirector:
     # A local server must not go through an HTTP(S)_PROXY from the environment
     if _is_loopback(url):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -225,7 +226,7 @@ def api_key_for(settings: dict) -> str:
     return os.environ.get(env, "")
 
 
-def http_json(url: str, payload=None, api_key: str = "", timeout: float = 30.0) -> dict:
+def http_json(url: str, payload: Any = None, api_key: str = "", timeout: float = 30.0) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
     req.add_header("Accept", "application/json")
@@ -318,14 +319,14 @@ def repair_prompt(uid: str, feedback: str) -> str:
 
 # ----------------------------------------------------------------------------- tools
 
-def make_tool_runner(uid: str, draft_path: str, run_helper):
+def make_tool_runner(uid: str, draft_path: str, run_helper: Callable[[Sequence[str]], subprocess.CompletedProcess[str]]) -> Callable[[str, Any], Tuple[str, bool]]:
     """dispatch(name, args) -> (text for the model, built_ok). run_helper(argv) -> CompletedProcess."""
 
-    def out_of(res) -> str:
+    def out_of(res: subprocess.CompletedProcess[str]) -> str:
         txt = "\n".join(s for s in ((res.stdout or "").strip(), (res.stderr or "").strip()) if s)
         return txt[-TOOL_OUTPUT_CAP:] if txt else f"(no output, exit {res.returncode})"
 
-    def dispatch(name: str, args) -> tuple:
+    def dispatch(name: str, args: Any) -> Tuple[str, bool]:
         if isinstance(args, str):
             try:
                 args = json.loads(args or "{}")
@@ -383,12 +384,12 @@ def strip_thinking(text: str) -> str:
     return text.strip()
 
 
-def extract_json_object(text: str):
+def extract_json_object(text: str) -> Optional[dict[str, Any]]:
     """The first JSON object in a reply (fenced or bare), for models that answer in text instead of a tool call."""
     t = text or ""
     dec = json.JSONDecoder()
 
-    def _scan(s: str):
+    def _scan(s: str) -> Optional[dict[str, Any]]:
         pos = 0
         while True:
             idx = s.find("{", pos)
@@ -431,8 +432,8 @@ def add_usage(acc: dict, usage: dict, served: str = "") -> dict:
     return acc
 
 
-def chat(*, base_url: str, model: str, messages: list, effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS,
-         temperature=None, api_key: str = "", timeout_s: float = 900.0) -> tuple:
+def chat(*, base_url: str, model: str, messages: list[dict[str, Any]], effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS,
+         temperature: Optional[float] = None, api_key: str = "", timeout_s: float = 900.0) -> Tuple[str, str, dict[str, Any]]:
     """One plain chat turn with no tools (the og claim reader answers in text).
     Returns (status, content, usage, messages): status SUCCESS, ERROR or TIMEOUT; messages has the reply appended."""
     messages = list(messages)
@@ -468,9 +469,9 @@ def chat(*, base_url: str, model: str, messages: list, effort: str = "", max_tok
     return "ERROR", "the server refused the request", usage, messages
 
 
-def solve(*, base_url: str, model: str, prompt: str, dispatch, heartbeat=None, system: str = "",
-          history=None, effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS, temperature=None,
-          api_key: str = "", timeout_s: float = 900.0, max_turns: int = DEFAULT_MAX_TURNS) -> tuple:
+def solve(*, base_url: str, model: str, prompt: str, dispatch: Callable[[str, Any], Tuple[str, bool]], heartbeat: Optional[Callable[[], Any]] = None, system: str = "",
+          history: Optional[list[dict[str, Any]]] = None, effort: str = "", max_tokens: int = DEFAULT_MAX_TOKENS, temperature: Optional[float] = None,
+          api_key: str = "", timeout_s: float = 900.0, max_turns: int = DEFAULT_MAX_TURNS) -> Tuple[str, str, dict[str, Any], list[dict[str, Any]]]:
     """Run one unit (or one repair turn when `history` is given) against a local server.
 
     Returns (status, reply, usage, history). status: SUCCESS, ERROR, TIMEOUT, WITHDRAWN (410) or STOPPED (120).
@@ -611,7 +612,7 @@ def server_up(base_url: str, api_key: str = "", timeout: float = 3.0) -> bool:
 class ManagedServer:
     """A model server this run started, in its own process group, so the run can stop it again."""
 
-    def __init__(self, argv: list, log_path: str):
+    def __init__(self, argv: Sequence[str], log_path: str) -> None:
         self.argv = list(argv)
         self.log_path = log_path
         self.proc = None
@@ -650,7 +651,7 @@ class ManagedServer:
             pass
 
 
-def ensure_server(settings: dict, log_path: str, log=print, home: str = ""):
+def ensure_server(settings: dict[str, Any], log_path: str, log: Callable[[str], Any] = print, home: str = "") -> Optional["ManagedServer"]:
     """Start the backend's server from its `launch` command when nothing answers at base_url.
 
     Returns the ManagedServer this call started, or None when a server was already up or no launch command is set

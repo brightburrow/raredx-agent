@@ -22,6 +22,7 @@ import os
 import sys
 import time
 import uuid
+from typing import Any, Iterator, NoReturn, Sequence
 
 try:
     import fcntl
@@ -39,16 +40,16 @@ SCHEMAS = {"claim": og_claim.CLAIM_SCHEMA, "recheck": og_claim.CLAIM_SCHEMA, "pa
 VERSION = "2.3.16-fake"
 
 
-def out(obj: dict, code: int = 0):
+def out(obj: dict[str, Any], code: int = 0) -> NoReturn:
     print(json.dumps(obj, ensure_ascii=False))
     sys.exit(code)
 
 
-def refuse(verb: str, code: str, exit_code: int, fact: str, fix: str = ""):
+def refuse(verb: str, code: str, exit_code: int, fact: str, fix: str = "") -> NoReturn:
     out({"ok": False, "verb": verb, "refused": code, "fact": fact, "fix": fix, "exit": exit_code}, exit_code)
 
 
-def _load(path, default):
+def _load(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -56,7 +57,7 @@ def _load(path, default):
         return default
 
 
-def _save(path, obj):
+def _save(path: str, obj: Any) -> None:
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
@@ -74,7 +75,7 @@ def _save(path, obj):
 
 
 @contextlib.contextmanager
-def _taken_lock(kit: str):
+def _taken_lock(kit: str) -> Iterator[None]:
     lock_path = os.path.join(kit, ".taken.lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -133,7 +134,7 @@ def _grant_lease(kit: str, taken: dict, taken_path: str, task: str, take: dict, 
     return dict(take, ok=True, verb=verb, cause="rd")
 
 
-def main(argv):
+def main(argv: Sequence[str]) -> NoReturn:
     kit = os.environ.get("FAKE_OG_KIT", "")
     args = []
     i = 0

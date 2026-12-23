@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+from typing import Any, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -125,7 +126,7 @@ def give_back_reason(kind: str) -> str:
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
-def sections(markdown: str, titles) -> str:
+def sections(markdown: str, titles: Sequence[str]) -> str:
     """The '## <title>' sections of a markdown text, in the order given (each up to the next '## '),
     ignoring '## ' headings inside fenced code blocks (``` or ~~~)."""
     by_title = {}
@@ -326,8 +327,8 @@ def impossible_reason(kind: str, take: dict) -> str:
     return ""
 
 
-def build(kind: str, draft, take: dict, source: bytes, allow_dose: bool = False,
-          context_bytes: int = og_claim.DEFAULT_CONTEXT_BYTES) -> tuple:
+def build(kind: str, draft: Any, take: dict[str, Any], source: bytes, allow_dose: bool = False,
+          context_bytes: int = og_claim.DEFAULT_CONTEXT_BYTES) -> tuple[dict[str, Any], list[str]]:
     """(answer, warnings); raises ValueError (NothingStated for a paper with no pair)."""
     if kind == "paper":
         return og_paper.build_paper(draft, take, source, allow_dose)

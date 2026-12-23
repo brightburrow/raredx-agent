@@ -29,6 +29,7 @@ import json
 import os
 import shlex
 import sys
+from typing import Any
 
 WORKSPACE = os.getcwd()
 sys.path.insert(0, os.path.join(WORKSPACE, "scripts"))
@@ -47,7 +48,7 @@ if not _cfg.get("owner_approved", False):
         "rd rules (og doctrine --hub rd), then sets owner_approved=true and a task limit, before any task is taken."
     )
 
-def _arg_int(arg_val, cfg_val, default: int, name: str) -> int:
+def _arg_int(arg_val: Any, cfg_val: Any, default: int, name: str) -> int:
     raw = arg_val if (arg_val is not None and arg_val != "") else (
         cfg_val if (cfg_val is not None and cfg_val != "") else default
     )
