@@ -62,6 +62,54 @@ def: "A programmed cell death process which begins when a cell receives an inter
 synonym: "apoptosis" NARROW []
 """
 
+SAMPLE_ORPHA_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<JDBOR>
+  <DisorderList count="3">
+    <Disorder>
+      <OrphaCode>180257</OrphaCode>
+      <Name lang="en">Rare malignant breast tumor</Name>
+      <Active>true</Active>
+      <SynonymList count="1">
+        <Synonym lang="en">Rare breast cancer</Synonym>
+      </SynonymList>
+      <DisorderType><Name lang="en">Category</Name></DisorderType>
+      <DisorderGroup><Name lang="en">Group of disorders</Name></DisorderGroup>
+    </Disorder>
+    <Disorder>
+      <OrphaCode>83420</OrphaCode>
+      <Name lang="en">Proximal spinal muscular atrophy type 4</Name>
+      <Active>true</Active>
+      <SynonymList count="1">
+        <Synonym lang="en">Spinal muscular atrophy, adult form</Synonym>
+      </SynonymList>
+      <DisorderType><Name lang="en">Clinical subtype</Name></DisorderType>
+      <DisorderGroup><Name lang="en">Subtype of disorder</Name></DisorderGroup>
+      <DisorderSummaryInformationAssociationList count="1">
+        <DisorderSummaryInformationAssociation>
+          <SummaryInformation>
+            <SummaryInformationTextSectionAssociationList count="1">
+              <SummaryInformationTextSectionAssociation>
+                <TextSection>
+                  <Contents>A rare genetic motor neuron disorder. Second sentence omitted.</Contents>
+                  <TextSectionType><Name lang="en">Definition</Name></TextSectionType>
+                </TextSection>
+              </SummaryInformationTextSectionAssociation>
+            </SummaryInformationTextSectionAssociationList>
+          </SummaryInformation>
+        </DisorderSummaryInformationAssociation>
+      </DisorderSummaryInformationAssociationList>
+    </Disorder>
+    <Disorder>
+      <OrphaCode>96369</OrphaCode>
+      <Name lang="en">OBSOLETE: Early-onset schizophrenia</Name>
+      <Active>false</Active>
+      <DisorderType><Name lang="en">Disease</Name></DisorderType>
+      <DisorderGroup><Name lang="en">Disorder</Name></DisorderGroup>
+    </Disorder>
+  </DisorderList>
+</JDBOR>
+"""
+
 
 class TestOntologyTables(unittest.TestCase):
     def tearDown(self):
@@ -96,11 +144,34 @@ class TestOntologyTables(unittest.TestCase):
         go = ontology_tables.parse_obo_table(io.StringIO(SAMPLE_GO_OBO), "GO", default_kind="gene ontology")
         self.assertEqual(go[0]["kind"], "biological process")
 
+    def test_parse_orphanet_xml_and_merge_with_mondo_fallback(self):
+        rows = ontology_tables.parse_orphanet_xml(io.StringIO(SAMPLE_ORPHA_XML))
+        by_id = {r["id"]: r for r in rows}
+        self.assertEqual(set(by_id), {"ORPHA:180257", "ORPHA:83420", "ORPHA:96369"})
+        self.assertEqual(by_id["ORPHA:180257"]["label"], "Rare malignant breast tumor")
+        self.assertEqual(by_id["ORPHA:180257"]["kind"], "disease category")
+        self.assertEqual(by_id["ORPHA:180257"]["synonyms"], ["Rare breast cancer"])
+        self.assertEqual(by_id["ORPHA:83420"]["kind"], "disease subtype")
+        self.assertEqual(by_id["ORPHA:83420"]["definition"], "A rare genetic motor neuron disorder.")
+        self.assertEqual(by_id["ORPHA:96369"]["label"], "Early-onset schizophrenia")
+
+        _, mondo_orpha = ontology_tables.parse_obo_table(
+            io.StringIO(SAMPLE_MONDO_OBO), "MONDO", default_kind="disease", extract_orpha=True
+        )
+        # Fallback adds ORPHA:501 (not in XML) and fills missing def, without overriding Orphanet labels
+        merged = {r["id"]: r for r in ontology_tables.merge_orpha_rows(rows, mondo_orpha + [
+            {"id": "ORPHA:180257", "label": "Wrong MONDO label", "definition": "Fallback def.", "synonyms": []}
+        ])}
+        self.assertIn("ORPHA:501", merged)
+        self.assertEqual(merged["ORPHA:180257"]["label"], "Rare malignant breast tumor")
+        self.assertEqual(merged["ORPHA:180257"]["definition"], "Fallback def.")
+
     def test_sync_tables_and_id_names_disambiguation(self):
         payloads = {
             ontology_tables.SOURCES["HGNC"]["url"]: SAMPLE_HGNC,
             ontology_tables.SOURCES["HP"]["url"]: SAMPLE_HP_OBO,
             ontology_tables.SOURCES["MONDO"]["url"]: SAMPLE_MONDO_OBO,
+            ontology_tables.SOURCES["ORPHA"]["url"]: SAMPLE_ORPHA_XML,
             ontology_tables.SOURCES["GO"]["url"]: SAMPLE_GO_OBO,
         }
         with tempfile.TemporaryDirectory() as d:
@@ -109,7 +180,7 @@ class TestOntologyTables(unittest.TestCase):
                 downloader=lambda url: io.StringIO(payloads[url]),
                 log=lambda *_: None,
             )
-            self.assertEqual(summary, {"HGNC": 2, "HP": 1, "MONDO": 2, "ORPHA": 1, "GO": 1})
+            self.assertEqual(summary, {"HGNC": 2, "HP": 1, "MONDO": 2, "ORPHA": 4, "GO": 1})
             # Re-running without --force skips existing files
             summary2 = ontology_tables.sync_tables(
                 tables_dir=d,
@@ -131,6 +202,9 @@ class TestOntologyTables(unittest.TestCase):
                 self.assertIn("odontoid process", axis[0])
                 orpha = og_claim.id_names("ORPHA:501")
                 self.assertIn("Lafora disease", orpha[0])
+                cat = og_claim.id_names("ORPHA:180257")
+                self.assertIn("Rare malignant breast tumor", cat[0])
+                self.assertIn("disease category", cat[0])
 
                 # When DATA_DIR is explicitly monkeypatched to an empty temp dir, local TABLES_DIR does NOT leak
                 with tempfile.TemporaryDirectory() as empty_legacy:

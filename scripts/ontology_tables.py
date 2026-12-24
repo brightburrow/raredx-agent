@@ -9,7 +9,7 @@ Standard library only. Writes compact JSONL files compatible with helper.load_ta
   - state/tables/release.HGNC.jsonl   (HGNC official human gene symbols & full names)
   - state/tables/release.HP.jsonl     (Human Phenotype Ontology terms & definitions)
   - state/tables/release.MONDO.jsonl  (Mondo Disease Ontology terms & definitions)
-  - state/tables/release.ORPHA.jsonl  (Orphanet rare disease IDs cross-referenced from Mondo)
+  - state/tables/release.ORPHA.jsonl  (Official Orphanet rare disease nomenclature, types & definitions, backfilled from Mondo xrefs)
   - state/tables/release.GO.jsonl     (Gene Ontology basic terms & definitions)
 """
 
@@ -21,6 +21,7 @@ import os
 import re
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Tuple
 
 WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -37,7 +38,11 @@ SOURCES = {
     },
     "MONDO": {
         "url": "https://github.com/monarch-initiative/mondo/releases/latest/download/mondo.obo",
-        "outputs": ("MONDO", "ORPHA"),
+        "outputs": ("MONDO",),
+    },
+    "ORPHA": {
+        "url": "https://www.orphadata.com/data/xml/en_product1.xml",
+        "outputs": ("ORPHA",),
     },
     "GO": {
         "url": "https://purl.obolibrary.org/obo/go/go-basic.obo",
@@ -45,11 +50,12 @@ SOURCES = {
     },
 }
 
-DEFAULT_ORDER = ("HGNC", "HP", "MONDO", "GO")
+DEFAULT_ORDER = ("HGNC", "HP", "MONDO", "ORPHA", "GO")
 USER_AGENT = "raredx-agent/ontology-sync (+https://github.com/brightburrow/raredx-agent)"
 
 _OBO_QUOTED_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 _ORPHA_XREF_RE = re.compile(r"^Orphanet:(\d+)\b", re.IGNORECASE)
+_ORPHA_INACTIVE_PREFIX_RE = re.compile(r"^(?:OBSOLETE|NON RARE IN EUROPE)\s*:\s*", re.IGNORECASE)
 _NS_KINDS = {
     "biological_process": "biological process",
     "molecular_function": "molecular function",
@@ -221,6 +227,108 @@ def parse_obo_table(stream: Iterable[str], prefix: str, default_kind: str = "", 
     return rows
 
 
+def _orpha_kind(disorder_type: str, disorder_group: str) -> str:
+    """Map Orphanet DisorderType / DisorderGroup onto concise disease hierarchy kinds."""
+    dt = (disorder_type or "").strip().lower()
+    dg = (disorder_group or "").strip().lower()
+    if "group" in dg or dt in ("category", "clinical group"):
+        return "disease category"
+    if "subtype" in dg or "subtype" in dt:
+        return "disease subtype"
+    return "disease"
+
+
+def parse_orphanet_xml(stream: Any) -> list[dict[str, Any]]:
+    """Parse official Orphanet en_product1.xml into compact ORPHA JSONL row dicts.
+
+    Preserves official Orphanet preferred English names, synonyms, disease hierarchy kinds
+    (disease / disease category / disease subtype), and concise definitions. Active entries
+    take precedence; historical/inactive entries are retained with status prefixes stripped
+    so pinned OpenGoat ORPHA IDs still resolve cleanly.
+    """
+    by_id: dict[str, tuple[int, dict[str, Any]]] = {}
+    for _ev, elem in ET.iterparse(stream, events=("end",)):
+        if elem.tag != "Disorder":
+            continue
+        code = (elem.findtext("OrphaCode") or "").strip()
+        raw_name = (elem.findtext("Name") or "").strip()
+        active = (elem.findtext("Active") or "true").strip().lower() != "false"
+        if code and raw_name:
+            label = raw_name if active else (_ORPHA_INACTIVE_PREFIX_RE.sub("", raw_name).strip() or raw_name)
+            syns = []
+            seen_low = {label.lower()}
+            for s in elem.findall("./SynonymList/Synonym"):
+                st = (s.text or "").strip()
+                if st and st.lower() not in seen_low:
+                    seen_low.add(st.lower())
+                    syns.append(st)
+                    if len(syns) >= 5:
+                        break
+            dtype = (elem.findtext("./DisorderType/Name") or "").strip()
+            dgroup = (elem.findtext("./DisorderGroup/Name") or "").strip()
+            kind = _orpha_kind(dtype, dgroup)
+            raw_def = ""
+            for ts in elem.findall(".//TextSection"):
+                tname = (ts.findtext("./TextSectionType/Name") or "").strip().lower()
+                c = (ts.findtext("Contents") or "").strip()
+                if c and (tname == "definition" or not raw_def):
+                    raw_def = c
+                    if tname == "definition":
+                        break
+            defn = compact_definition(raw_def)
+            oid = f"ORPHA:{code}"
+            row: dict[str, Any] = {"id": oid, "label": label, "synonyms": syns, "kind": kind}
+            if defn:
+                row["definition"] = defn
+            prio = 2 if active else 1
+            prev = by_id.get(oid)
+            if prev is None or prio > prev[0]:
+                by_id[oid] = (prio, row)
+        elem.clear()
+    return [v[1] for _, v in sorted(by_id.items())]
+
+
+def merge_orpha_rows(
+    orphanet_rows: Sequence[dict[str, Any]],
+    fallback_rows: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Merge official Orphanet rows (authoritative) with Mondo-derived ORPHA fallback rows.
+
+    Orphanet always wins for label, kind, and definition when present; fallback rows only
+    supply definitions missing from Orphanet and any ORPHA IDs absent from Orphanet XML.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for row in orphanet_rows:
+        oid = str(row.get("id") or "").upper()
+        if oid:
+            merged[oid] = dict(row)
+    for fb in fallback_rows:
+        oid = str(fb.get("id") or "").upper()
+        if not oid:
+            continue
+        cur = merged.get(oid)
+        if cur is None:
+            merged[oid] = dict(fb)
+        elif not cur.get("definition") and fb.get("definition"):
+            cur["definition"] = fb["definition"]
+    return [merged[k] for k in sorted(merged)]
+
+
+def _read_existing_jsonl(path: str) -> list[dict[str, Any]]:
+    if not os.path.isfile(path):
+        return []
+    out = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln:
+                    out.append(json.loads(ln))
+    except (OSError, ValueError):
+        return []
+    return out
+
+
 def _write_jsonl_atomic(path: str, rows: list) -> None:
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
@@ -263,11 +371,10 @@ def sync_tables(
         req = [x.strip().upper() for x in only if x.strip()]
         selected = []
         for name in req:
-            key = "MONDO" if name == "ORPHA" else name
-            if key not in SOURCES:
-                raise ValueError(f"Unknown ontology source {name!r}; choose from {', '.join(DEFAULT_ORDER)} (or ORPHA)")
-            if key not in selected:
-                selected.append(key)
+            if name not in SOURCES:
+                raise ValueError(f"Unknown ontology source {name!r}; choose from {', '.join(DEFAULT_ORDER)}")
+            if name not in selected:
+                selected.append(name)
 
     manifest_path = os.path.join(target, "manifest.json")
     manifest = {}
@@ -281,6 +388,7 @@ def sync_tables(
             manifest = {}
 
     summary = {}
+    mondo_orpha_fallback: list[dict[str, Any]] = []
     for key in selected:
         spec = SOURCES[key]
         out_paths = [os.path.join(target, f"release.{p}.jsonl") for p in spec["outputs"]]
@@ -306,14 +414,19 @@ def sync_tables(
             manifest["HP"] = {"url": spec["url"], "count": len(rows), "synced_at": now}
             log(f"  wrote {len(rows):,} HP entries -> {out_paths[0]}")
         elif key == "MONDO":
-            m_rows, o_rows = parse_obo_table(stream, "MONDO", default_kind="disease", extract_orpha=True)
+            m_rows, mondo_orpha_fallback = parse_obo_table(stream, "MONDO", default_kind="disease", extract_orpha=True)
             _write_jsonl_atomic(out_paths[0], m_rows)
-            _write_jsonl_atomic(out_paths[1], o_rows)
             summary["MONDO"] = len(m_rows)
-            summary["ORPHA"] = len(o_rows)
             manifest["MONDO"] = {"url": spec["url"], "count": len(m_rows), "synced_at": now}
-            manifest["ORPHA"] = {"url": spec["url"], "count": len(o_rows), "synced_at": now}
-            log(f"  wrote {len(m_rows):,} MONDO + {len(o_rows):,} ORPHA entries -> {target}")
+            log(f"  wrote {len(m_rows):,} MONDO entries -> {out_paths[0]}")
+        elif key == "ORPHA":
+            o_rows = parse_orphanet_xml(stream)
+            fallback = mondo_orpha_fallback or _read_existing_jsonl(out_paths[0])
+            merged = merge_orpha_rows(o_rows, fallback)
+            _write_jsonl_atomic(out_paths[0], merged)
+            summary["ORPHA"] = len(merged)
+            manifest["ORPHA"] = {"url": spec["url"], "count": len(merged), "synced_at": now}
+            log(f"  wrote {len(merged):,} ORPHA entries ({len(o_rows):,} Orphanet official) -> {out_paths[0]}")
         elif key == "GO":
             rows = parse_obo_table(stream, "GO", default_kind="gene ontology")
             _write_jsonl_atomic(out_paths[0], rows)
